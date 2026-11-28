@@ -410,7 +410,8 @@ static uint64_t ff_dict_hash(const char *name)
  * @param b NUL-terminated name.
  * @return true if they name the same word.
  */
-static bool ff_dict_name_eq(const char *a, const char *b)
+/** @copydoc ff_dict_name_eq */
+bool ff_dict_name_eq(const char *a, const char *b)
 {
     const unsigned char *p = (const unsigned char *)a;
     const unsigned char *q = (const unsigned char *)b;
@@ -654,6 +655,26 @@ bool ff_dict_is_builtin(const ff_dict_t *d, const ff_word_t *w)
     return ff_dict_builtin_index(d, w) != (size_t)-1;
 }
 
+/**
+ * The built-in named @p name, by its hash.
+ *
+ * @param d    Dictionary.
+ * @param name Word name.
+ * @param hash ff_dict_hash() of @p name.
+ * @return The built-in, or NULL.
+ */
+static const ff_word_t *ff_dict_peek_builtin_hashed(const ff_dict_t *d, const char *name,
+                                                    size_t hash)
+{
+    if (!d->builtins)
+        return NULL;
+    size_t bi = hash & (d->builtins->bucket_count - 1);
+    for (const ff_word_t *w = d->builtins->buckets[bi]; w; w = w->next_bucket)
+        if (ff_dict_name_eq(w->name, name))
+            return w;
+    return NULL;
+}
+
 /** @copydoc ff_dict_peek */
 const ff_word_t *ff_dict_peek(const ff_dict_t *d, const char *name)
 {
@@ -666,15 +687,13 @@ const ff_word_t *ff_dict_peek(const ff_dict_t *d, const char *name)
             return w;
 
     /* Then the shared built-ins. */
-    if (d->builtins)
-    {
-        size_t bi = hash & (d->builtins->bucket_count - 1);
-        for (const ff_word_t *w = d->builtins->buckets[bi]; w; w = w->next_bucket)
-            if (ff_dict_name_eq(w->name, name))
-                return w;
-    }
+    return ff_dict_peek_builtin_hashed(d, name, hash);
+}
 
-    return NULL;
+/** @copydoc ff_dict_peek_builtin */
+const ff_word_t *ff_dict_peek_builtin(const ff_dict_t *d, const char *name)
+{
+    return ff_dict_peek_builtin_hashed(d, name, (size_t)ff_dict_hash(name));
 }
 
 /** @copydoc ff_dict_lookup */

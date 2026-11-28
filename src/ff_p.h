@@ -171,6 +171,11 @@ struct ff
     int         def_depth;              /**< ff::eval_depth when @ref compiling was started. */
     ff_cf_t     cf[FF_CF_DEPTH];        /**< Open control structures of @ref compiling. */
     int         n_cf;                   /**< Depth of @ref cf. */
+    size_t      load_base;              /**< ff_dict::count when the innermost ff_load() began, or
+                                             SIZE_MAX: `nth-word` counts the file's words from
+                                             there. */
+    FILE       *out;                    /**< Where ff_printf() writes instead of the host's
+                                             output — the file ff_save() is writing — or NULL. */
     size_t      mark_pos;               /**< Offset of the last `then` or `begin` of @ref compiling. */
     unsigned    mark_count;             /**< How many `then`s and `begin`s at @ref mark_pos — they
                                              compile no code, so a comment's offset alone can't
@@ -301,6 +306,9 @@ FF_COLD void ff_fail_division(ff_t *ff, bool overflow);
 /** @brief Raise "failed to open file @p path", with the text of errno
  *         value @p err. */
 FF_COLD void ff_fail_open_file(ff_t *ff, const char *path, int err);
+/** @brief Raise "failed to write file @p path", with the text of errno
+ *         value @p err. */
+FF_COLD void ff_fail_write_file(ff_t *ff, const char *path, int err);
 /** @brief Warn that a word named @p name already exists — the new one
  *         shadows it. */
 FF_COLD void ff_warn_not_unique(ff_t *ff, const char *name);

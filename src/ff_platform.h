@@ -105,7 +105,7 @@ typedef enum ff_capability
 
 /**
  * @brief Opens the file Forth code asked for, for `fopen` and `load`
- *        (and ff_load()), in place of the C library's fopen().
+ *        (and ff_load(), ff_save()), in place of the C library's fopen().
  *
  * Lets a host confine file access — to one directory, to a list of
  * names — or serve files from memory (`fmemopen`, `fopencookie`).

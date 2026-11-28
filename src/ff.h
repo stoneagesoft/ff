@@ -144,6 +144,36 @@ ff_word_t *ff_find(ff_t *ff, const char *name);
 ff_error_t ff_load(ff_t *ff, const char *path);
 
 /**
+ * Save the words Forth code defined to a file, as source: ff_load() of
+ * the file makes them again, as they are now, after the host's words and
+ * those of the engine. Colon definitions are written as `see` prints
+ * them, a data word as the source that makes it with its contents; a cell
+ * that holds an xt, or an address in the data of a word, as source that
+ * leaves it (`' name`, `buf 8 +`, `3 nth-word` for a word whose name a
+ * later word took), and one that refers to a word defined after it is
+ * stored at the end of the file. The host's words (ff_register()) are
+ * not written: it registers them before it loads the file. The file is
+ * opened through ff_platform::open_file when the host set one.
+ *
+ * Some things can't be written back: a number that happens to be the
+ * address of a word is written as that word; an address in the code of a
+ * colon definition (a string literal's) or in a transient string stays
+ * the number it is; a word a defining word made whose code isn't the
+ * first `does>` of a defining word keeps its data only; and a built-in
+ * that a word of the same name hides can't be referred to. Each of the
+ * last two gets an FF_ERR_UNSUPPORTED warning.
+ *
+ * Called by a native word, an error is raised in it, as ff_tracef()
+ * raises one.
+ *
+ * @param ff   Engine instance.
+ * @param path File path; NULL or empty is a no-op returning FF_OK.
+ * @return FF_OK on success, FF_ERR_FILE_IO if the file can't be opened
+ *         or written, FF_ERR_OOM if memory ran out.
+ */
+ff_error_t ff_save(ff_t *ff, const char *path);
+
+/**
  * Reset the engine's transient state: clears both stacks, drops the
  * current IP, abandons a definition being compiled, clears the
  * tokenizer's comment state, and frees the transient string arena

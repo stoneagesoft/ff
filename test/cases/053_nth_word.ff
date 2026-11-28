@@ -1,0 +1,33 @@
+\ ff-test: lines
+\ `nth-word` finds a word by its number, counting from 1, among the
+\ words Forth code defined (in a file being loaded, among the file's).
+\ It reaches a word whose name a later word took; `see` refers to such
+\ a word with it, and to a word's data by its name.
+
+: one 1 ;
+: one 2 ;
+one .
+1 nth-word execute .
+2 nth-word execute .
+0 nth-word
+3 nth-word
+-1 nth-word
+
+\ A cell holding an xt, or an address in a word's data, prints as the
+\ source that leaves it.
+variable keep  1 nth-word keep !
+see keep
+' one keep !
+see keep
+create buf 1 , 2 , 3 ,
+create table  buf ,  buf 3 + ,  ' one ,  ' dup ,  ' keep >body ,
+see table
+: lit [ buf 1 + ] literal [ 1 nth-word ] literal ['] one ;
+see lit
+defer d  1 nth-word is d
+see d
+d .
+' dup is d
+see d
+: dup ;
+see d

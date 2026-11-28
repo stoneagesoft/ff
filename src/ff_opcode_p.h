@@ -196,6 +196,7 @@
     X(POSTPONE_RUNTIME, WORD)  /* + word_ptr — compile a call to the word into the current definition. */ \
     X(RECURSE,          NONE)  /* `recurse` — compile a call to the definition being compiled. */ \
     X(DOES,             NONE)  /* `DOES>` — install runtime body for the just-created word. */ \
+    X(DOES_FROM,        NONE)  /* `does-from` — give the just-created word the code after an xt's `does>`. */ \
     /* --- Control flow (immediate) --- */ \
     X(QDUP,             NONE)  /* ( n -- n n | 0 -- 0 ) — dup if non-zero. */ \
     X(IF,               NONE) \
@@ -281,6 +282,7 @@
     X(MAN,              NONE)  /* Print manual entry for next-token word. */ \
     X(DUMP_WORD,        NONE)  /* Print raw heap of next-token word. */ \
     X(SEE,              NONE)  /* Decompile next-token word back to Forth syntax. */ \
+    X(NTH_WORD,         NONE)  /* ( n -- xt ) — the n-th word the file being loaded defined. */ \
     /* --- Language of the texts --- */ \
     X(LANG_FETCH,       NONE)  /* Push a copy of the engine's language code (lang@). */ \
     X(LANG_STORE,       NONE)  /* Set the engine's language from a string (lang!). */ \

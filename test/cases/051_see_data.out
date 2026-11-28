@@ -12,8 +12,4 @@ create marker
 defer d
 defer d ' one is d
 1 2 pair p
-\ t — built by `does>` clause in `twice`
-t  \ parameter field: 3 3
-does>
-    @
-;
+create t 3 , 3 , ' twice does-from

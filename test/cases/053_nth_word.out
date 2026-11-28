@@ -1,0 +1,13 @@
+212
+[MALFORMED]
+[MALFORMED]
+[MALFORMED]
+variable keep 1 nth-word keep !
+variable keep ' one keep !
+create table buf , buf 3 + , ' one , ' dup , keep ,
+: lit
+    [ buf 1 + ] literal [ 1 nth-word ] literal ['] one
+;
+defer d 1 nth-word is d
+1defer d ' dup is d
+defer d  \ calls dup, hidden by a newer word of that name

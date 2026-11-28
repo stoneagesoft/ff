@@ -88,7 +88,8 @@ host-supplied native words.
   `do`/`loop`, …) and prints the body indented, with the comments
   written in it where they were. A data word prints as the source that
   makes it as it is now — `variable v 42 v !`, `create buf 3 , 4 , 5 ,`,
-  `defer d ' w is d` — so what `see` prints compiles back:
+  `defer d ' w is d`, a cell that holds an address as `buf 8 +` — so
+  what `see` prints compiles back:
 
   ```
   : nested-if
@@ -176,6 +177,23 @@ for (size_t i = 0; i < ff_word_count(ff); ++i)
     if (ff_word_at(ff, i, &info) && !(info.flags & (FF_WORD_HIDDEN | FF_WORD_SHADOWED)))
         puts(info.name);    /* every word a name finds */
 ```
+
+`ff_save()` writes the words Forth code defined to a file as source, and
+`ff_load()` of that file makes them again, after the host's own words
+and the built-ins:
+
+```c
+ff_save(ff, "words.ff");    /* … later, in a new engine: */
+ff_load(ff, "words.ff");
+```
+
+A cell that holds an xt or an address in a word's data is written as
+source that leaves it — `' greet`, `buf 8 +`, `3 nth-word` for a word
+whose name a later word took — and one that refers to a word defined
+after it is stored at the end of the file. A word made by a defining
+word is the defining word run again, or `create`, its cells and
+`does-from` the defining word. What can't be written back is in the
+comment on `ff_save()` in `ff.h`.
 
 
 ## Stack scopes

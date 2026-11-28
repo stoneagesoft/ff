@@ -234,6 +234,284 @@ static const ff_word_t *ff_see_opcode_to_word(const ff_dict_t *d,
 }
 
 /* ---------------------------------------------------------------------
+ * Where the source `see` and ff_save() write is read.
+ *
+ * A cell that holds an xt, or an address in the data of a word, is
+ * written as source that leaves it — `' name`, `buf 8 +` — rather than
+ * the number it is now, which means nothing once the words are made
+ * again. What a name finds depends on where the text is read. `see`
+ * prints for the prompt, where every word is there already. ff_save()
+ * writes a file that makes the words one after another: there a name
+ * finds the newest of the words made before it, a word the file makes
+ * later isn't there yet, and the host's words and the built-ins are
+ * there from the start, the host registering its words before it loads
+ * the file. A word whose name finds another word there is reached with
+ * `nth-word`.
+ * ------------------------------------------------------------------- */
+
+/* A cell ff_save() wrote as 0, because it refers to a word the file makes
+   later: it is stored at the end of the file, once that word is there. */
+typedef struct
+{
+    const ff_word_t *owner;     /* the word the cell belongs to */
+    size_t           cell;      /* which of its cells */
+} see_patch_t;
+
+typedef struct
+{
+    ff_t             *ff;
+    const ff_word_t **order;    /* ff_save(): the words the file makes, oldest first;
+                                   NULL for `see`, which is read at the prompt */
+    size_t            count;    /* how many */
+    size_t            point;    /* ff_save(): the word being written, by its place in order */
+    see_patch_t      *patches;  /* ff_save(): the cells to store at the end */
+    size_t            n_patches;
+    size_t            cap_patches;
+    bool              failed;   /* out of memory: raised, the text left unfinished */
+} see_src_t;
+
+/* What became of a cell written as a reference. */
+typedef enum
+{
+    SEE_REF_NONE,   /* not one: the cell is a number */
+    SEE_REF_DONE,   /* written */
+    SEE_REF_LATER   /* refers to a word the file makes later */
+} see_ref_t;
+
+/* Room for a reference: a name, a number or two and a few words. */
+#define SEE_REF_SIZE (FF_TOKEN_SIZE + 48)
+
+/* Raise "out of memory" for @p size bytes `see` or ff_save() needed. */
+static void see_fail_oom(see_src_t *s, size_t size)
+{
+    if (!s->failed)
+        ff_fail_oom(s->ff, size);
+    s->failed = true;
+}
+
+/* Where in the file @p w is made, or SIZE_MAX if the file doesn't make it. */
+static size_t see_place(const see_src_t *s, const ff_word_t *w)
+{
+    for (size_t i = 0; i < s->count; ++i)
+        if (s->order[i] == w)
+            return i;
+    return SIZE_MAX;
+}
+
+/* True if the name of @p w finds it where the text is read — for
+   ff_save(), once the first @p limit words of the file are made. */
+static bool see_finds(const see_src_t *s, const ff_word_t *w, size_t limit)
+{
+    const ff_dict_t *d = &s->ff->dict;
+    if (!s->order)
+        return ff_dict_peek(d, w->name) == w;
+
+    const size_t at = see_place(s, w);
+    if (at != SIZE_MAX && at >= limit)
+        return false;
+    for (size_t i = at == SIZE_MAX ? 0 : at + 1; i < limit; ++i)
+        if (ff_dict_name_eq(s->order[i]->name, w->name))
+            return false;
+    if (at != SIZE_MAX)
+        return true;
+
+    /* A word that is there before the file: the newest of the host's
+       words with that name, or else the built-in. */
+    for (size_t i = d->count; i-- > 0; )
+        if ((d->words[i]->flags & FF_WORD_HOST) && ff_dict_name_eq(d->words[i]->name, w->name))
+            return d->words[i] == w;
+    return ff_dict_peek_builtin(d, w->name) == w;
+}
+
+/* The number `nth-word` finds @p w by where the text is read, or 0: a
+   host's word or a built-in has none, and a word the file makes after
+   the first @p limit isn't there yet. At the prompt the numbers are those
+   ff_nth_word() gives. */
+static size_t see_nth(const see_src_t *s, const ff_word_t *w, size_t limit)
+{
+    if (s->order)
+    {
+        const size_t at = see_place(s, w);
+        return at < limit ? at + 1 : 0;
+    }
+    const ff_t *ff = s->ff;
+    size_t n = 0;
+    for (size_t i = ff->load_base == SIZE_MAX ? 0 : ff->load_base; i < ff->dict.count; ++i)
+    {
+        const ff_word_t *x = ff->dict.words[i];
+        if (x->flags & FF_WORD_HOST)
+            continue;
+        ++n;
+        if (x == w)
+            return n;
+    }
+    return 0;
+}
+
+/* Source that leaves the xt of @p w, into @p buf: `' name`, or
+   `n nth-word` where the name finds another word. */
+static see_ref_t see_xt(const see_src_t *s, const ff_word_t *w, size_t limit,
+                        char *buf, size_t size)
+{
+    size_t n;
+    if (see_finds(s, w, limit))
+        snprintf(buf, size, "' %s", w->name);
+    else if ((n = see_nth(s, w, limit)) != 0)
+        snprintf(buf, size, "%zu nth-word", n);
+    else if (s->order && see_place(s, w) != SIZE_MAX)
+        return SEE_REF_LATER;
+    else
+        return SEE_REF_NONE;
+    return SEE_REF_DONE;
+}
+
+/* Source that leaves the address @p off bytes into the data of @p w, into
+   @p buf: `name` for a word `create` made, which leaves that address, for
+   any other `' name >body`; then `off +`. */
+static see_ref_t see_body(const see_src_t *s, const ff_word_t *w, size_t off,
+                          size_t limit, char *buf, size_t size)
+{
+    if (w->opcode == FF_OP_CREATE_RUNTIME && see_finds(s, w, limit))
+        snprintf(buf, size, "%s", w->name);
+    else
+    {
+        const see_ref_t r = see_xt(s, w, limit, buf, size);
+        if (r != SEE_REF_DONE)
+            return r;
+        const size_t len = strlen(buf);
+        snprintf(buf + len, size - len, " >body");
+    }
+    if (off)
+    {
+        const size_t len = strlen(buf);
+        snprintf(buf + len, size - len, " %zu +", off);
+    }
+    return SEE_REF_DONE;
+}
+
+/* One past the last byte of the data of @p w. */
+static uintptr_t see_data_end(const ff_word_t *w)
+{
+    return (uintptr_t)(w->heap.data + w->heap.size);
+}
+
+/* True if @p w holds data and is one of the words being written: the code
+   of a colon definition, a string literal in it, isn't data. */
+static bool see_data_word(const see_src_t *s, const ff_word_t *w)
+{
+    return w && ff_word_holds_data(w) && (!s->order || see_place(s, w) != SIZE_MAX);
+}
+
+/* The word being written whose data the address @p a is in — or, if no
+   such word's is, just past — and how many bytes in, into @p off; NULL if
+   none. Heaps lie side by side, so the end of one word's data can be
+   where the next word's heap begins. */
+static const ff_word_t *see_data_at(const see_src_t *s, uintptr_t a, size_t *off)
+{
+    const ff_dict_t *d = &s->ff->dict;
+    const ff_region_t *r = ff_dict_region_at(d, (const void *)a);
+    const ff_word_t *w = r ? ff_heap_word(r->owner) : NULL;
+    if (!see_data_word(s, w) || a >= see_data_end(w))
+    {
+        r = a ? ff_dict_region_at(d, (const void *)(a - 1)) : NULL;
+        w = r ? ff_heap_word(r->owner) : NULL;
+        if (!see_data_word(s, w) || a != see_data_end(w))
+            return NULL;
+    }
+    *off = (size_t)(a - (uintptr_t)w->heap.data);
+    return w;
+}
+
+/* Source that leaves the cell value @p v where the text is read, into
+   @p buf: for an xt, or an address in the data of a word being written. */
+static see_ref_t see_ref(const see_src_t *s, ff_int_t v, size_t limit, char *buf, size_t size)
+{
+    const ff_word_t *xt = (const ff_word_t *)(intptr_t)v;
+    if (v && ff_word_valid(s->ff, xt))
+        return see_xt(s, xt, limit, buf, size);
+    size_t off;
+    const ff_word_t *w = see_data_at(s, (uintptr_t)(intptr_t)v, &off);
+    return w ? see_body(s, w, off, limit, buf, size) : SEE_REF_NONE;
+}
+
+/* Note that cell @p cell of @p w is to be stored at the end of the file.
+   @return false, with "out of memory" raised, if it couldn't be. */
+static bool see_patch(see_src_t *s, const ff_word_t *w, size_t cell)
+{
+    if (s->n_patches == s->cap_patches)
+    {
+        const size_t cap = s->cap_patches ? 2 * s->cap_patches : 16;
+        see_patch_t *p = realloc(s->patches, cap * sizeof(*p));
+        if (!p)
+        {
+            see_fail_oom(s, cap * sizeof(*p));
+            return false;
+        }
+        s->patches = p;
+        s->cap_patches = cap;
+    }
+    s->patches[s->n_patches].owner = w;
+    s->patches[s->n_patches].cell = cell;
+    ++s->n_patches;
+    return true;
+}
+
+/* Warn, when saving, that @p w holds the xt @p v as a number: its word
+   is a built-in or one of the host's that a newer word of its name hides,
+   which no source can refer to. */
+static void see_warn_hidden(const see_src_t *s, const ff_word_t *w, ff_int_t v)
+{
+    const ff_word_t *xt = (const ff_word_t *)(intptr_t)v;
+    if (s->order && v && ff_word_valid(s->ff, xt))
+        ff_tracef(s->ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
+                  FF_TR(s->ff, FF_TR_EN("'%s': the xt of '%s' it holds is saved as a number: a "
+                                        "newer word hides '%s'."),
+                               FF_TR_RU("«%s»: токен исполнения «%s» сохранён числом — «%s» "
+                                        "скрыто более новым словом.")),
+                  w->name, xt->name, xt->name);
+}
+
+/* Cell @p i of @p w as source, into @p buf: a reference where it holds
+   one, otherwise its number. One to a word the file makes later is 0
+   for now, and stored at the end (see_patch()). */
+static see_ref_t see_cell(see_src_t *s, const ff_word_t *w, size_t i, size_t limit,
+                          char *buf, size_t size)
+{
+    const ff_int_t v = w->heap.data[i];
+    see_ref_t r = see_ref(s, v, limit, buf, size);
+    if (r == SEE_REF_LATER && !see_patch(s, w, i))
+        r = SEE_REF_NONE;
+    if (r == SEE_REF_LATER)
+        snprintf(buf, size, "0");
+    else if (r == SEE_REF_NONE)
+    {
+        if (w->opcode != FF_OP_DEFER_RUNTIME)
+            see_warn_hidden(s, w, v);
+        snprintf(buf, size, "%" FF_PRIdCELL, v);
+    }
+    return r;
+}
+
+/* The native word whose C function is @p fn — the newest of the host's,
+   or a built-in — for a call to it in a definition; NULL if none. */
+static const ff_word_t *see_native(const ff_dict_t *d, ff_int_t fn)
+{
+    const size_t total = ff_dict_total_count(d);
+    for (size_t i = d->count; i-- > 0; )
+        if ((d->words[i]->flags & FF_WORD_NATIVE)
+                && (ff_int_t)(intptr_t)ff_word_native_fn(d->words[i]) == fn)
+            return d->words[i];
+    for (size_t i = d->count; i < total; ++i)
+    {
+        const ff_word_t *w = ff_dict_word_at(d, i);
+        if ((w->flags & FF_WORD_NATIVE) && (ff_int_t)(intptr_t)ff_word_native_fn(w) == fn)
+            return w;
+    }
+    return NULL;
+}
+
+
+/* ---------------------------------------------------------------------
  * Decompiler ('see').
  *
  * The bytecode has no explicit IF/THEN/BEGIN/UNTIL/etc. opcodes — every
@@ -281,10 +559,11 @@ typedef struct
 
 typedef struct
 {
-    ff_t *ff;
-    int   indent;          /* logical indent for the next emit */
-    int   at_line_start;   /* 1 = nothing on current line; need to emit indent first */
-    int   head_done;       /* 1 = the comments right after the name are out already */
+    ff_t      *ff;
+    see_src_t *src;           /* where the text is read */
+    int        indent;        /* logical indent for the next emit */
+    int        at_line_start; /* 1 = nothing on current line; need to emit indent first */
+    int        head_done;     /* 1 = the comments right after the name are out already */
 } see_printer_t;
 
 /* Start the next item on the current line: lay down the indent on the
@@ -572,7 +851,10 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
        each i that is a BEGIN point; 0 elsewhere. */
     size_t *loop_end = (size_t *)calloc(size, sizeof(size_t));
     if (!loop_end)
+    {
+        see_fail_oom(pr->src, size * sizeof(size_t));
         return;
+    }
     see_mark_begins(cells, size, loop_end);
 
     ff_dict_t *d = &ff->dict;
@@ -686,13 +968,23 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
             {
                 /* `[']` compiles an xt as a plain literal: one that is
                    exactly a word — found among the words, never read
-                   through — prints the way it was written. */
-                const ff_word_t *xt =
-                    (const ff_word_t *)(intptr_t)cells[pos + 1];
-                if (ff_word_valid(ff, xt))
+                   through — prints the way it was written, while its
+                   name finds it. Another xt, or an address in a word's
+                   data, prints as the source that leaves it, run while
+                   compiling. The definition itself is there by then. */
+                const ff_int_t v = cells[pos + 1];
+                const ff_word_t *xt = (const ff_word_t *)(intptr_t)v;
+                const size_t limit = pr->src->point + 1;
+                char ref[SEE_REF_SIZE];
+                if (ff_word_valid(ff, xt) && see_finds(pr->src, xt, limit))
                     see_text(pr, "['] %s", xt->name);
+                else if (see_ref(pr->src, v, limit, ref, sizeof(ref)) == SEE_REF_DONE)
+                    see_text(pr, "[ %s ] literal", ref);
                 else
-                    see_text(pr, "%" FF_PRIdCELL, cells[pos + 1]);
+                {
+                    see_warn_hidden(pr->src, sig_owner, v);
+                    see_text(pr, "%" FF_PRIdCELL, v);
+                }
                 pos += 2;
                 break;
             }
@@ -818,9 +1110,14 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
             }
 
             case FF_OP_CALL:
-                see_text(pr, "<native>");
+            {
+                /* A call to a native word — one the host registered —
+                   carries its C function, not the word. */
+                const ff_word_t *nw = see_native(d, cells[pos + 1]);
+                see_text(pr, "%s", nw ? nw->name : "<native>");
                 pos += 2;
                 break;
+            }
 
             case FF_OP_EXIT:
                 if (stop_on_exit)
@@ -1018,10 +1315,8 @@ static size_t see_zero_run(const ff_int_t *cells, size_t i, size_t n)
 
 /* True if running the defining word @p parent again remakes @p w, a
    word it built: the part before its `does>` is `create` and one `,`
-   per cell of @p w, @p w runs the code after that `does>`, and the
-   parent's name still finds it. */
-static bool see_definer_takes_cells(const ff_t *ff, const ff_word_t *parent,
-                                    const ff_word_t *w)
+   per cell of @p w, and @p w runs the code after that `does>`. */
+static bool see_definer_takes_cells(const ff_word_t *parent, const ff_word_t *w)
 {
     const ff_int_t *code = parent->heap.data;
     size_t k = w->heap.size;
@@ -1032,7 +1327,7 @@ static bool see_definer_takes_cells(const ff_t *ff, const ff_word_t *parent,
     for (size_t i = 1; i <= k; ++i)
         if (code[i] != FF_OP_COMMA)
             return false;
-    return ff_dict_peek(&ff->dict, parent->name) == parent;
+    return true;
 }
 
 /* Find the dictionary word whose heap contains the given pointer.
@@ -1051,174 +1346,362 @@ static const ff_word_t *see_word_for_pointer(const ff_t *ff, const ff_int_t *p)
     return NULL;
 }
 
-void ff_w_see_impl(ff_t *ff)
+/* " immediate" for an immediate word, for after its definition. */
+static const char *see_immediate(const ff_word_t *w)
 {
-    const ff_word_t *w = ff_parse_word(ff, "see");
-    if (!w)
-        return;
+    return (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "";
+}
 
-    /* Words whose body is data (not bytecode) print as the source that
-       makes them as they are now — their contents too — so the text
-       compiles back to the same word. Bytecode-walking only makes sense
-       for colon-defs (opcode = FF_OP_NEST / _TNEST). */
-    const char *immediate = (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "";
+/* `n constant name`: its value is read before the word is there. */
+static void see_constant(see_src_t *s, const ff_word_t *w)
+{
+    char cell[SEE_REF_SIZE] = "0";
+    if (w->heap.size)
+        see_cell(s, w, 0, s->point, cell, sizeof(cell));
+    ff_printf(s->ff, "%s constant %s%s\n", cell, w->name, see_immediate(w));
+}
+
+/* `create name` and the cells as `,` lays them down, a run of zeros as
+   `allot` does; with many, a line of them at a time below `create`. The
+   end of the line is left to the caller. */
+static void see_create_cells(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
     const ff_int_t *cells = w->heap.data;
     const size_t n = w->heap.size;
-    if (w->opcode == FF_OP_CONSTANT_RUNTIME)
+    size_t items = 0;
+    for (size_t i = 0; i < n; ++items)
+        i += see_zero_run(cells, i, n) >= 2 ? see_zero_run(cells, i, n) : 1;
+    size_t on_line = items > SEE_DATA_PER_LINE ? SEE_DATA_PER_LINE : 0;
+    ff_printf(ff, "create %s", w->name);
+    for (size_t i = 0; i < n; ++on_line)
     {
-        ff_printf(ff, "%" FF_PRIdCELL " constant %s%s\n", n ? cells[0] : 0, w->name, immediate);
-        return;
-    }
-    if (w->opcode == FF_OP_CREATE_RUNTIME)
-    {
-        if (n == 1)
+        if (on_line == SEE_DATA_PER_LINE)
         {
-            /* One cell: as `variable` makes it, with the value it holds. */
-            ff_printf(ff, "variable %s", w->name);
-            if (cells[0])
-                ff_printf(ff, " %" FF_PRIdCELL " %s !", cells[0], w->name);
+            ff_printf(ff, "\n   ");
+            on_line = 0;
+        }
+        size_t run = see_zero_run(cells, i, n);
+        if (run >= 2)
+        {
+            ff_printf(ff, " %zu allot", run);
+            i += run;
         }
         else
         {
-            /* The cells as `,` lays them down, a run of zeros as `allot`
-               does; with many, a line of them at a time below `create`. */
-            size_t items = 0;
-            for (size_t i = 0; i < n; ++items)
-                i += see_zero_run(cells, i, n) >= 2 ? see_zero_run(cells, i, n) : 1;
-            size_t on_line = items > SEE_DATA_PER_LINE ? SEE_DATA_PER_LINE : 0;
-            ff_printf(ff, "create %s", w->name);
-            for (size_t i = 0; i < n; ++on_line)
-            {
-                if (on_line == SEE_DATA_PER_LINE)
-                {
-                    ff_printf(ff, "\n   ");
-                    on_line = 0;
-                }
-                size_t run = see_zero_run(cells, i, n);
-                if (run >= 2)
-                {
-                    ff_printf(ff, " %zu allot", run);
-                    i += run;
-                }
-                else
-                    ff_printf(ff, " %" FF_PRIdCELL " ,", cells[i++]);
-            }
+            char cell[SEE_REF_SIZE];
+            see_cell(s, w, i++, s->point + 1, cell, sizeof(cell));
+            ff_printf(ff, " %s ,", cell);
         }
-        ff_printf(ff, "%s\n", immediate);
-        return;
     }
-    if (w->opcode == FF_OP_ARRAY_RUNTIME)
+}
+
+/* A word `create` made: with one cell, as `variable` makes it, and the
+   value it holds. */
+static void see_create(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
+    if (w->heap.size == 1)
     {
-        /* The array, then the cells that aren't zero, as `!` stores them;
-           with many, a line of them at a time below it. */
-        size_t items = 0;
-        for (size_t i = 0; i < n; ++i)
-            items += cells[i] != 0;
-        size_t on_line = items > SEE_DATA_PER_LINE / 2 ? SEE_DATA_PER_LINE / 2 : 0;
-        ff_printf(ff, "%zu array %s", n, w->name);
-        for (size_t i = 0; i < n; ++i)
+        char cell[SEE_REF_SIZE];
+        ff_printf(ff, "variable %s", w->name);
+        if (w->heap.data[0]
+                && see_cell(s, w, 0, s->point + 1, cell, sizeof(cell)) != SEE_REF_LATER)
+            ff_printf(ff, " %s %s !", cell, w->name);
+    }
+    else
+        see_create_cells(s, w);
+    ff_printf(ff, "%s\n", see_immediate(w));
+}
+
+/* The array, then the cells that aren't zero, as `!` stores them; with
+   many, a line of them at a time below it. */
+static void see_array(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
+    const ff_int_t *cells = w->heap.data;
+    const size_t n = w->heap.size;
+    size_t items = 0;
+    for (size_t i = 0; i < n; ++i)
+        items += cells[i] != 0;
+    size_t on_line = items > SEE_DATA_PER_LINE / 2 ? SEE_DATA_PER_LINE / 2 : 0;
+    ff_printf(ff, "%zu array %s", n, w->name);
+    for (size_t i = 0; i < n; ++i)
+    {
+        char cell[SEE_REF_SIZE];
+        if (!cells[i] || see_cell(s, w, i, s->point + 1, cell, sizeof(cell)) == SEE_REF_LATER)
+            continue;
+        if (on_line == SEE_DATA_PER_LINE / 2)
         {
-            if (!cells[i])
-                continue;
-            if (on_line == SEE_DATA_PER_LINE / 2)
-            {
-                ff_printf(ff, "\n   ");
-                on_line = 0;
-            }
-            ff_printf(ff, " %" FF_PRIdCELL " %zu %s !", cells[i], i, w->name);
-            ++on_line;
+            ff_printf(ff, "\n   ");
+            on_line = 0;
         }
-        ff_printf(ff, "%s\n", immediate);
+        ff_printf(ff, " %s %zu %s !", cell, i, w->name);
+        ++on_line;
+    }
+    ff_printf(ff, "%s\n", see_immediate(w));
+}
+
+/* `defer name` and the word it calls, as `is` set it. A word it calls
+   that no source can name — a built-in a newer word of its name hides —
+   is said in a comment instead, with a warning when saving. */
+static void see_defer(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
+    const ff_word_t *target = w->heap.size
+                                  ? (const ff_word_t *)(intptr_t)w->heap.data[0]
+                                  : NULL;
+    ff_printf(ff, "defer %s", w->name);
+    if (target && ff_word_valid(ff, target))
+    {
+        char ref[SEE_REF_SIZE];
+        switch (see_cell(s, w, 0, s->point + 1, ref, sizeof(ref)))
+        {
+            case SEE_REF_DONE:
+                ff_printf(ff, " %s is %s", ref, w->name);
+                break;
+            case SEE_REF_LATER:
+                break;
+            case SEE_REF_NONE:
+                ff_printf(ff, FF_TR(ff, FF_TR_EN("  \\ calls %s, hidden by a newer word of that name"),
+                                        FF_TR_RU("  \\ вызывает %s, скрытое более новым словом с тем же именем")),
+                          target->name);
+                if (s->order)
+                    ff_tracef(ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
+                              FF_TR(ff, FF_TR_EN("'%s': its action isn't saved: a newer word hides '%s'."),
+                                        FF_TR_RU("«%s»: действие не сохранено — «%s» скрыто более "
+                                                 "новым словом.")),
+                              w->name, target->name);
+                break;
+        }
+    }
+    ff_printf(ff, "%s\n", see_immediate(w));
+}
+
+/* A word a defining word made with `does>`: its data lives in its own
+   heap, the code it runs in the defining word's. It is the defining word
+   run again — `1 2 pair p` — when that remakes it, the cells going on
+   the stack last first, as the first `,` takes the top; or else
+   `create`, its cells and `does-from` the defining word, when the code
+   it runs is the defining word's first `does>`. Any other `does>` code
+   can't be given back to it: `see` describes the word, ff_save() writes
+   its data and warns. */
+static void see_does(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
+    const ff_word_t *parent = w->does ? see_word_for_pointer(ff, w->does) : NULL;
+    char ref[SEE_REF_SIZE];
+    if (parent && see_definer_takes_cells(parent, w) && see_finds(s, parent, s->point))
+    {
+        for (size_t i = w->heap.size; i-- > 0; )
+        {
+            see_cell(s, w, i, s->point, ref, sizeof(ref));
+            ff_printf(ff, "%s ", ref);
+        }
+        ff_printf(ff, "%s %s%s\n", parent->name, w->name, see_immediate(w));
         return;
     }
-    if (w->opcode == FF_OP_DEFER_RUNTIME)
+    if (parent && w->does == ff_word_does_body(parent)
+            && see_xt(s, parent, s->point, ref, sizeof(ref)) == SEE_REF_DONE)
     {
-        /* The word it calls, as `is` set it. */
-        const ff_word_t *target = n ? (const ff_word_t *)(intptr_t)cells[0] : NULL;
-        if (target && ff_word_valid(ff, target))
-            ff_printf(ff, "defer %s ' %s is %s%s\n", w->name, target->name, w->name, immediate);
-        else
-            ff_printf(ff, "defer %s%s\n", w->name, immediate);
+        see_create_cells(s, w);
+        ff_printf(ff, " %s does-from%s\n", ref, see_immediate(w));
         return;
     }
 
-    /* DOES>-built word: data lives in heap.data; the runtime body
-       lives at w->does inside the parent (defining) word's heap. */
-    if (w->opcode == FF_OP_DOES_RUNTIME)
+    if (s->order)
     {
-        const ff_word_t *parent =
-            w->does ? see_word_for_pointer(ff, w->does) : NULL;
-        if (parent && see_definer_takes_cells(ff, parent, w))
-        {
-            /* The defining word again, with the cells for its `,`s:
-               the first `,` takes the top of the stack, so the cells
-               go on the stack last first. */
-            for (size_t i = n; i-- > 0; )
-                ff_printf(ff, "%" FF_PRIdCELL " ", cells[i]);
-            ff_printf(ff, "%s %s%s\n", parent->name, w->name, immediate);
-            return;
-        }
-        if (parent)
-            ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s — built by `does>` clause in `%s`\n"),
-                                    FF_TR_RU("\\ %s — создано через `does>` в `%s`\n")),
-                      w->name, parent->name);
-        else
-            ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s — built by `does>` clause\n"),
-                                    FF_TR_RU("\\ %s — создано через `does>`\n")),
-                      w->name);
-        ff_printf(ff, FF_TR(ff, FF_TR_EN("%s  \\ parameter field:"),
-                                FF_TR_RU("%s  \\ поле параметров:")), w->name);
-        for (size_t i = 0; i < w->heap.size; ++i)
-            ff_printf(ff, " %" FF_PRIdCELL, w->heap.data[i]);
-        ff_printf(ff, "\n");
-        if (w->does && parent)
-        {
-            see_printer_t pr2 = { .ff = ff, .indent = 0, .at_line_start = 1 };
-            size_t off = (size_t)(w->does - parent->heap.data);
-            size_t remaining = parent->heap.size > off
-                                   ? parent->heap.size - off
-                                   : 0;
-            see_text(&pr2, "does>");
-            see_newline(&pr2, 1);
-            see_decompile_body(ff, parent, off, w->does, remaining, &pr2,
-                               /*stop_on_exit=*/1);
-            see_newline(&pr2, 0);
-            ff_printf(ff, ";\n");
-        }
+        see_create_cells(s, w);
+        ff_printf(ff, "%s\n", see_immediate(w));
+        ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s: only its data is saved, not its does> code.\n"),
+                                FF_TR_RU("\\ %s: сохранены только данные, без кода does>.\n")),
+                  w->name);
+        ff_tracef(ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
+                  FF_TR(ff, FF_TR_EN("'%s': only its data is saved: its does> code is not the "
+                                     "first does> of a defining word."),
+                            FF_TR_RU("«%s»: сохранены только данные — его код does> не первое "
+                                     "does> определяющего слова.")),
+                  w->name);
         return;
     }
-
-    /* After the data words: one `create` made with no cells has an empty
-       heap too, which ff_word_is_native() takes for a native's. */
-    if (ff_word_is_native(w))
+    if (parent)
+        ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s — built by `does>` clause in `%s`\n"),
+                                FF_TR_RU("\\ %s — создано через `does>` в `%s`\n")),
+                  w->name, parent->name);
+    else
+        ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s — built by `does>` clause\n"),
+                                FF_TR_RU("\\ %s — создано через `does>`\n")),
+                  w->name);
+    ff_printf(ff, FF_TR(ff, FF_TR_EN("%s  \\ parameter field:"),
+                            FF_TR_RU("%s  \\ поле параметров:")), w->name);
+    for (size_t i = 0; i < w->heap.size; ++i)
+        ff_printf(ff, " %" FF_PRIdCELL, w->heap.data[i]);
+    ff_printf(ff, "\n");
+    if (w->does && parent)
     {
-        ff_printf(ff, FF_TR(ff, FF_TR_EN("%s is a native word.\n"),
-                                FF_TR_RU("%s — нативное слово.\n")), w->name);
-        return;
+        see_printer_t pr2 = { .ff = ff, .src = s, .indent = 0, .at_line_start = 1 };
+        size_t off = (size_t)(w->does - parent->heap.data);
+        size_t remaining = parent->heap.size > off
+                               ? parent->heap.size - off
+                               : 0;
+        see_text(&pr2, "does>");
+        see_newline(&pr2, 1);
+        see_decompile_body(ff, parent, off, w->does, remaining, &pr2,
+                           /*stop_on_exit=*/1);
+        see_newline(&pr2, 0);
+        ff_printf(ff, ";\n");
     }
+}
 
+/* A colon definition: its body walked back to source. A comment right
+   after the name — usually the stack effect — stays on the name's line. */
+static void see_colon(see_src_t *s, const ff_word_t *w)
+{
+    ff_t *ff = s->ff;
+    see_printer_t pr = { .ff = ff, .src = s, .indent = 0, .at_line_start = 1 };
+    see_text(&pr, ": %s", w->name);
     if (w->heap.size == 0)
     {
-        see_printer_t pr = { .ff = ff, .indent = 0, .at_line_start = 1 };
-        see_text(&pr, ": %s", w->name);
         see_comments(&pr, w, 0, 0, 1);
-        see_text(&pr, ";%s", (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "");
+        see_text(&pr, ";%s", see_immediate(w));
         see_newline(&pr, 0);
         return;
     }
-
-    /* Colon-def: walk the bytecode body. A comment right after the name
-       — usually the stack effect — stays on the name's line. */
-    see_printer_t pr = { .ff = ff, .indent = 0, .at_line_start = 1 };
-    see_text(&pr, ": %s", w->name);
     see_comments(&pr, w, 0, 0, 0);
     pr.head_done = 1;
     see_newline(&pr, 1);
     see_decompile_body(ff, w, 0, w->heap.data, w->heap.size, &pr,
                        /*stop_on_exit=*/0);
     see_newline(&pr, 0);
-    ff_printf(ff, ";%s\n",
-              (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "");
+    ff_printf(ff, ";%s\n", see_immediate(w));
+}
+
+/* Write @p w as the source that makes it as it is now — a data word with
+   its contents — so the text compiles back to the same word. Only a colon
+   definition's body is bytecode to walk back. */
+static void see_word(see_src_t *s, const ff_word_t *w)
+{
+    switch (w->opcode)
+    {
+        case FF_OP_CONSTANT_RUNTIME: see_constant(s, w); return;
+        case FF_OP_CREATE_RUNTIME:   see_create(s, w);   return;
+        case FF_OP_ARRAY_RUNTIME:    see_array(s, w);    return;
+        case FF_OP_DEFER_RUNTIME:    see_defer(s, w);    return;
+        case FF_OP_DOES_RUNTIME:     see_does(s, w);     return;
+        default:                                         break;
+    }
+
+    /* After the data words: one `create` made with no cells has an empty
+       heap too, which ff_word_is_native() takes for a native's. */
+    if (ff_word_is_native(w))
+    {
+        ff_printf(s->ff, FF_TR(s->ff, FF_TR_EN("%s is a native word.\n"),
+                                      FF_TR_RU("%s — нативное слово.\n")), w->name);
+        return;
+    }
+    see_colon(s, w);
+}
+
+void ff_w_see_impl(ff_t *ff)
+{
+    const ff_word_t *w = ff_parse_word(ff, "see");
+    if (!w)
+        return;
+
+    see_src_t s = { .ff = ff };
+    see_word(&s, w);
+}
+
+/* The cells written as 0 because they refer to words the file makes
+   later, stored now that every word is there: `' later is d` for a
+   deferred word, `' later v !` or `buf ' table >body 8 + !` for others. */
+static void see_write_patches(see_src_t *s)
+{
+    ff_t *ff = s->ff;
+    if (!s->n_patches)
+        return;
+    ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ Cells that refer to words made after them.\n"),
+                            FF_TR_RU("\\ Ячейки, которые ссылаются на слова, сделанные после них.\n")));
+    for (size_t i = 0; i < s->n_patches; ++i)
+    {
+        const see_patch_t *p = &s->patches[i];
+        const ff_int_t v = p->owner->heap.data[p->cell];
+        char value[SEE_REF_SIZE];
+        char cell[SEE_REF_SIZE];
+        if (see_ref(s, v, s->count, value, sizeof(value)) != SEE_REF_DONE)
+            snprintf(value, sizeof(value), "%" FF_PRIdCELL, v);
+        if (p->owner->opcode == FF_OP_DEFER_RUNTIME && see_finds(s, p->owner, s->count))
+            ff_printf(ff, "%s is %s\n", value, p->owner->name);
+        else if (see_body(s, p->owner, p->cell * sizeof(ff_int_t), s->count,
+                          cell, sizeof(cell)) == SEE_REF_DONE)
+            ff_printf(ff, "%s %s !\n", value, cell);
+    }
+}
+
+/** @copydoc ff_write_dictionary */
+bool ff_write_dictionary(ff_t *ff)
+{
+    const ff_dict_t *d = &ff->dict;
+    see_src_t s = { .ff = ff };
+
+    /* The words Forth code made: not the host's, which it registers
+       itself, nor a definition still being compiled. */
+    s.order = malloc((d->count ? d->count : 1) * sizeof(*s.order));
+    if (!s.order)
+    {
+        see_fail_oom(&s, d->count * sizeof(*s.order));
+        return false;
+    }
+    for (size_t i = 0; i < d->count; ++i)
+    {
+        const ff_word_t *w = d->words[i];
+        if (!(w->flags & (FF_WORD_HOST | FF_WORD_NATIVE)) && w != ff->compiling)
+            s.order[s.count++] = w;
+    }
+
+    ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ Dictionary saved as source. Words: %zu.\n"),
+                            FF_TR_RU("\\ Словарь, сохранённый исходным текстом. Слов: %zu.\n")),
+              s.count);
+    for (s.point = 0; s.point < s.count && !s.failed; ++s.point)
+    {
+        if (ff->out && ferror(ff->out))
+            break;
+        see_word(&s, s.order[s.point]);
+    }
+    if (!s.failed)
+        see_write_patches(&s);
+    free(s.patches);
+    free(s.order);
+    return !s.failed;
+}
+
+/** @copydoc ff_word_does_body */
+const ff_int_t *ff_word_does_body(const ff_word_t *w)
+{
+    if (w->opcode != FF_OP_NEST && w->opcode != FF_OP_TNEST)
+        return NULL;
+    const ff_int_t *code = w->heap.data;
+    const size_t n = w->heap.size;
+    for (size_t pos = 0; pos < n; pos = see_next(code, pos, n))
+        if (code[pos] == FF_OP_DOES)
+            return pos + 1 < n ? &code[pos + 1] : NULL;
+    return NULL;
+}
+
+/** @copydoc ff_nth_word */
+const ff_word_t *ff_nth_word(const ff_t *ff, ff_int_t n)
+{
+    const ff_dict_t *d = &ff->dict;
+    if (n < 1)
+        return NULL;
+    for (size_t i = ff->load_base == SIZE_MAX ? 0 : ff->load_base; i < d->count; ++i)
+    {
+        if (d->words[i]->flags & FF_WORD_HOST)
+            continue;
+        if (--n == 0)
+            return d->words[i];
+    }
+    return NULL;
 }
 
 
@@ -1266,6 +1749,19 @@ const ff_word_def_t FF_DICT_WORDS[] =
                "Translate compiled word *w* back to the source code."),
       FF_TR_RU("Декомпилировать слово\n"
                "Переводит скомпилированное слово *w* обратно в исходный текст.")),
+    _FF_W("nth-word", FF_OP_NTH_WORD, "( n -- xt )",
+      FF_TR_EN("Word by its number\n"
+               "Leaves the xt of the *n*-th word, counting from 1, that the file\n"
+               "being loaded has defined so far; at the prompt, of the *n*-th word\n"
+               "Forth code has defined. It reaches a word whose name a later word\n"
+               "has taken: **see**, and a dictionary saved as source, refer to such\n"
+               "a word this way."),
+      FF_TR_RU("Слово по номеру\n"
+               "Кладёт токен исполнения *n*-го слова, считая с 1, из тех, что\n"
+               "определил пока загружаемый файл; в строке ввода — *n*-го слова из\n"
+               "определённых кодом Форта. Так достаётся слово, имя которого заняло\n"
+               "более позднее: так ссылаются на такое слово **see** и словарь,\n"
+               "сохранённый исходным текстом.")),
     FF_WEND
 };
 

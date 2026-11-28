@@ -50,3 +50,21 @@ case FF_OP_SEE:
     ff_w_see_impl(ff);
     _FF_CHECK_THROWN();
     _FF_NEXT();
+
+/** ( n -- xt )  `nth-word` — the n-th word, from 1, the file being loaded
+    has defined so far; at the prompt, the n-th word Forth code defined. */
+case FF_OP_NTH_WORD:
+    _FF_SL(1);
+    {
+        const ff_word_t *w = ff_nth_word(ff, tos);
+        if (ff_unlikely(!w))
+        {
+            _FF_SYNC();
+            ff_raise(ff, FF_THROW_BAD_ARG, FF_SEV_ERROR | FF_ERR_MALFORMED,
+                     FF_TR(ff, FF_TR_EN("nth-word: there is no word %" FF_PRIdCELL "."),
+                               FF_TR_RU("nth-word: слова %" FF_PRIdCELL " нет.")), tos);
+            goto done;
+        }
+        tos = (ff_int_t)(intptr_t)w;
+    }
+    _FF_NEXT();

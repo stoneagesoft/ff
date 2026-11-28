@@ -1137,6 +1137,272 @@ static void test_see_round_trip(void)
     ff_free(ff);
 }
 
+/* FF_ERR_UNSUPPORTED warnings an engine gave: what ff_save() couldn't
+   write back. */
+static int g_save_warnings;
+
+static int count_save_warnings(void *ctx, ff_error_t e, const char *fmt, va_list args)
+{
+    (void)ctx;
+    (void)fmt;
+    (void)args;
+    if (FF_ERR_SEV(e) == FF_SEV_WARNING && FF_ERR_CODE(e) == FF_ERR_UNSUPPORTED)
+        ++g_save_warnings;
+    return 0;
+}
+
+static void nat_greeting(ff_t *ff)
+{
+    ff_printf(ff, "hello");
+}
+
+static void nat_save_nowhere(ff_t *ff)
+{
+    ff_save(ff, "no/such/dir/api_save.ff");
+}
+
+static const ff_native_word_t SAVE_HOST_WORDS[] =
+{
+    FF_NATIVE("hello", nat_greeting, NULL),
+    FF_NATIVE("save-nowhere", nat_save_nowhere, NULL),
+    FF_NATIVE_END,
+};
+
+static ff_t *new_save_engine(void)
+{
+    ff_platform_t p = { .vprintf = capture_vprintf, .vtracef = count_save_warnings };
+    ff_t *ff = ff_new(&p);
+    CHECK(ff_register(ff, SAVE_HOST_WORDS) == FF_OK);
+    return ff;
+}
+
+/* The words Forth code defined in @p ff, oldest first: what ff_save()
+   writes. */
+static size_t saved_words(const ff_t *ff, size_t from, const ff_word_t **out, size_t max)
+{
+    size_t n = 0;
+    for (size_t i = from; i < ff->dict.count; ++i)
+        if (!(ff->dict.words[i]->flags & FF_WORD_HOST) && n < max)
+            out[n++] = ff->dict.words[i];
+    return n;
+}
+
+static size_t place_of(const ff_word_t *const *words, size_t n, const ff_word_t *w)
+{
+    for (size_t i = 0; i < n; ++i)
+        if (words[i] == w)
+            return i;
+    return SIZE_MAX;
+}
+
+/* Where among @p words the address @p v is in a word's data — or, if in
+   none, just past one's — into @p place and @p off. */
+static bool data_place(const ff_word_t *const *words, size_t n, ff_int_t v,
+                       size_t *place, size_t *off)
+{
+    const char *a = (const char *)(intptr_t)v;
+    for (int past = 0; past < 2; ++past)
+        for (size_t i = 0; i < n; ++i)
+        {
+            const char *lo = (const char *)words[i]->heap.data;
+            const char *hi = lo + words[i]->heap.size * sizeof(ff_int_t);
+            if (!lo || !ff_word_holds_data(words[i]) || a < lo || (past ? a != hi : a >= hi))
+                continue;
+            *place = i;
+            *off = (size_t)(a - lo);
+            return true;
+        }
+    return false;
+}
+
+/* True if cell @p a of engine A and cell @p b of engine B refer to the
+   same thing — a word, or a place in a word's data, by the word's place
+   among the saved ones; a host's word by its name; a built-in itself —
+   or are the same number. */
+static bool same_cell(const ff_t *fa, const ff_word_t *const *wa, size_t na, ff_int_t a,
+                      const ff_t *fb, const ff_word_t *const *wb, size_t nb, ff_int_t b)
+{
+    const ff_word_t *xa = (const ff_word_t *)(intptr_t)a;
+    const ff_word_t *xb = (const ff_word_t *)(intptr_t)b;
+    if (a && ff_word_valid(fa, xa))
+    {
+        if (!b || !ff_word_valid(fb, xb))
+            return false;
+        const size_t pa = place_of(wa, na, xa);
+        if (pa != SIZE_MAX)
+            return pa == place_of(wb, nb, xb);
+        if (xa->flags & FF_WORD_HOST)
+            return (xb->flags & FF_WORD_HOST) && strcmp(xa->name, xb->name) == 0;
+        return xa == xb;
+    }
+    size_t pa, oa, pb, ob;
+    if (data_place(wa, na, a, &pa, &oa))
+        return data_place(wb, nb, b, &pb, &ob) && pa == pb && oa == ob;
+    return a == b;
+}
+
+/* Run @p source in both engines and check they print the same. */
+static void same_output(ff_t *fa, ff_t *fb, const char *source)
+{
+    static char first[sizeof(g_out)];
+    reset_output();
+    CHECK(ff_eval(fa, source) == FF_OK);
+    snprintf(first, sizeof(first), "%s", g_out);
+    reset_output();
+    CHECK(ff_eval(fb, source) == FF_OK);
+    if (strcmp(first, g_out) != 0)
+    {
+        fprintf(stderr, "%s:%d: '%s' printed '%s', then '%s'\n",
+                __FILE__, __LINE__, source, first, g_out);
+        ++g_failures;
+    }
+}
+
+static bool same_file(const char *a, const char *b)
+{
+    FILE *fa = fopen(a, "rb");
+    FILE *fb = fopen(b, "rb");
+    bool same = fa && fb;
+    while (same)
+    {
+        const int ca = fgetc(fa);
+        same = ca == fgetc(fb);
+        if (ca == EOF)
+            break;
+    }
+    if (fa)
+        fclose(fa);
+    if (fb)
+        fclose(fb);
+    return same;
+}
+
+/* ff_save() writes the words Forth code defined as source that ff_load()
+   makes again: in a new engine, with the same host words, every word is
+   of the same kind with the same cells — an xt, or an address in a word's
+   data, refers to the same word, a word whose name was taken through
+   `nth-word`, one defined later stored at the end — and runs the same.
+   What it can't write back (a later does>, a hidden built-in) is warned
+   about. Saved again, the words are written the same way; `nth-word`
+   counts a file's words wherever the load starts; a file that can't be
+   opened is an error, raised in a native word. */
+static void test_save(void)
+{
+    const size_t C = sizeof(ff_int_t);
+    char tab[128], pair[96], lit[64], late[64], past[96];
+    snprintf(tab, sizeof(tab), "create tab  buf ,  buf %zu + ,  buf %zu + ,  ' greet ,", C, 3 * C);
+    snprintf(past, sizeof(past), "create edge 7 ,  : after-edge 1 ;  variable past  edge %zu + past !", C);
+    snprintf(pair, sizeof(pair), ": pair create , , does> @ ;  ' one buf pair p");
+    snprintf(lit, sizeof(lit), ": lit [ buf %zu + ] literal @ ;", C);
+    snprintf(late, sizeof(late), "late fwdbuf !  late %zu + fwdbuf %zu + !", C, C);
+    const char *const LINES[] =
+    {
+        ": greet ( -- ) hello \\ the host's word",
+        ";",
+        "variable counter  5 counter !",
+        "create buf 4 , 5 , 6 ,",
+        tab,
+        ": one 1 ;",
+        ": one 2 ;",
+        "variable keep  5 nth-word keep !",
+        pair,
+        ": twice create dup , , does> @ ;  3 twice t",
+        ": multi create 0 , does> drop 1 does> drop 2 ;  multi m  m drop",
+        "defer later  variable fwd  create fwdbuf 0 , 0 ,",
+        "' over constant ov  : over ;",
+        "defer hidden  ov is hidden  variable hv  ov hv !",
+        ": target 42 ;  create late 9 ,",
+        "' target is later  ' target fwd !",
+        late,
+        lit,
+        ": imm ; immediate",
+        "5 array arr  ' greet 1 arr !  buf 3 arr !",
+        "buf constant bufc  : one 3 ;",
+        past,
+    };
+    enum { MAX_WORDS = 64 };
+
+    ff_t *fa = new_save_engine();
+    for (size_t i = 0; i < sizeof(LINES) / sizeof(LINES[0]); ++i)
+        CHECK(ff_eval(fa, LINES[i]) == FF_OK);
+    g_save_warnings = 0;
+    CHECK(ff_save(fa, "api_save.ff") == FF_OK);
+    CHECK(g_save_warnings == 3);
+
+    ff_t *fb = new_save_engine();
+    CHECK(ff_load(fb, "api_save.ff") == FF_OK);
+    const ff_word_t *wa[MAX_WORDS];
+    const ff_word_t *wb[MAX_WORDS];
+    const size_t na = saved_words(fa, 0, wa, MAX_WORDS);
+    const size_t nb = saved_words(fb, 0, wb, MAX_WORDS);
+    CHECK(na == nb && na > 20);
+    for (size_t i = 0; i < na && i < nb; ++i)
+    {
+        CHECK(strcmp(wa[i]->name, wb[i]->name) == 0);
+        CHECK((wa[i]->flags & FF_WORD_IMMEDIATE) == (wb[i]->flags & FF_WORD_IMMEDIATE));
+        /* A later does> isn't written: that word keeps its data only. */
+        if (strcmp(wa[i]->name, "m") == 0)
+        {
+            CHECK(wa[i]->opcode == FF_OP_DOES_RUNTIME && wb[i]->opcode == FF_OP_CREATE_RUNTIME);
+            continue;
+        }
+        CHECK(wa[i]->opcode == wb[i]->opcode);
+        CHECK(wa[i]->heap.size == wb[i]->heap.size);
+        if (!ff_word_holds_data(wa[i]) || wa[i]->heap.size != wb[i]->heap.size)
+            continue;
+        /* Nor an action a newer word's name hides. */
+        if (strcmp(wa[i]->name, "hidden") == 0)
+        {
+            CHECK(wb[i]->heap.data[0] == 0);
+            continue;
+        }
+        for (size_t c = 0; c < wa[i]->heap.size; ++c)
+            if (!same_cell(fa, wa, na, wa[i]->heap.data[c], fb, wb, nb, wb[i]->heap.data[c]))
+            {
+                fprintf(stderr, "%s:%d: cell %zu of '%s' differs\n", __FILE__, __LINE__,
+                        c, wa[i]->name);
+                ++g_failures;
+            }
+    }
+
+    char check[96];
+    same_output(fa, fb, "greet  counter @ .  tab @ @ .  keep @ execute .  p @ .  t .");
+    snprintf(check, sizeof(check), "' p >body %zu + @ execute .  tab %zu + @ execute", C, 3 * C);
+    same_output(fa, fb, check);
+    same_output(fa, fb, "later .  fwd @ execute .  fwdbuf @ @ .  lit .  bufc @ .  one .");
+    snprintf(check, sizeof(check), "fwdbuf %zu + @ late - .  1 arr @ execute  3 arr @ @ .", C);
+    same_output(fa, fb, check);
+    same_output(fa, fb, "past @ edge - .");
+
+    /* Saved again, then once more: the same text. */
+    CHECK(ff_save(fb, "api_save2.ff") == FF_OK);
+    ff_t *fc = new_save_engine();
+    CHECK(ff_load(fc, "api_save2.ff") == FF_OK);
+    CHECK(ff_save(fc, "api_save3.ff") == FF_OK);
+    CHECK(same_file("api_save2.ff", "api_save3.ff"));
+
+    /* nth-word counts the file's words, not those before the load. */
+    ff_t *fd = new_save_engine();
+    CHECK(ff_eval(fd, ": pre1 ;  : pre2 ;") == FF_OK);
+    CHECK(ff_load(fd, "api_save.ff") == FF_OK);
+    same_output(fa, fd, "keep @ execute .");
+
+    /* Errors: a path that can't be opened; raised in a native word. */
+    CHECK(ff_save(fd, NULL) == FF_OK);
+    CHECK(ff_save(fd, "no/such/dir/api_save.ff") == FF_ERR_FILE_IO);
+    CHECK(ff_errno(fd) == FF_ERR_FILE_IO);
+    CHECK(ff_eval(fd, "save-nowhere 7") == FF_ERR_FILE_IO);
+    CHECK(ff_depth(fd) == 0);
+
+    ff_free(fa);
+    ff_free(fb);
+    ff_free(fc);
+    ff_free(fd);
+    remove("api_save.ff");
+    remove("api_save2.ff");
+    remove("api_save3.ff");
+}
+
 #if FF_WITH_SYSTEM && FF_WITH_FILES
 static int  g_commands;
 static char g_last_command[64];
@@ -1476,6 +1742,7 @@ int main(void)
     test_word_info();
     test_comments();
     test_see_round_trip();
+    test_save();
 #if FF_WITH_SYSTEM && FF_WITH_FILES
     test_sandbox();
 #endif

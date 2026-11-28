@@ -53,6 +53,12 @@ size_t ff_dict_total_count(const ff_dict_t *d);
 const ff_word_t *ff_dict_word_at(const ff_dict_t *d, size_t i);
 
 /**
+ * @brief True if names @p a and @p b are the same word's, as lookup
+ *        compares them: ASCII letters in either case.
+ */
+bool ff_dict_name_eq(const char *a, const char *b);
+
+/**
  * @brief True if @p w has been looked up at least once on this engine.
  *
  * For user words this just reads the FF_WORD_USED flag. For shared
@@ -93,6 +99,17 @@ ff_word_t *ff_dict_top(ff_dict_t *d);
  * @return The word the name finds, or NULL.
  */
 const ff_word_t *ff_dict_peek(const ff_dict_t *d, const char *name);
+
+/**
+ * Look a name up among the built-ins only, as ff_dict_peek() does once
+ * no user word has it: what the name finds where the user words named
+ * so don't exist yet (ff_save() works that out for the file it writes).
+ *
+ * @param d    Dictionary.
+ * @param name Word name.
+ * @return The built-in named @p name, or NULL.
+ */
+const ff_word_t *ff_dict_peek_builtin(const ff_dict_t *d, const char *name);
 
 /**
  * Look up a word by name, case-insensitively. Sets @ref FF_WORD_USED
@@ -424,6 +441,42 @@ void ff_w_dump_word_impl(struct ff *ff);
  * @param ff Engine instance.
  */
 void ff_w_see_impl(struct ff *ff);
+
+/**
+ * The code after the first `does>` of a colon definition: what
+ * `does-from` gives a word, and what a word that defining word made runs.
+ *
+ * @param w Any word.
+ * @return The code, or NULL if @p w isn't a colon definition with a
+ *         `does>`.
+ */
+const ff_int_t *ff_word_does_body(const ff_word_t *w);
+
+/**
+ * What `nth-word` finds: the @p n-th word, counting from 1, that the file
+ * ff_load() is reading has defined so far — or, with no file being
+ * loaded, the @p n-th word Forth code defined. The host's words
+ * (ff_register()) don't count.
+ *
+ * @param ff Engine instance.
+ * @param n  Number of the word.
+ * @return The word, or NULL if there is no such word.
+ */
+const ff_word_t *ff_nth_word(const struct ff *ff, ff_int_t n);
+
+/**
+ * Write the words Forth code defined, oldest first, as source that makes
+ * them again as they are, with ff_printf(): the work of ff_save(), which
+ * points ff_printf() at the file. A cell that refers to a word the file
+ * defines later is stored at the end, once that word is there. A word
+ * whose `does>` code can't be written is written with its data only, and
+ * a warning says so.
+ *
+ * @param ff Engine instance.
+ * @return false, with "out of memory" raised, if memory to work in ran
+ *         out: the text is left unfinished.
+ */
+bool ff_write_dictionary(struct ff *ff);
 
 /**
  * Implementation of `lang@` — push a copy of the engine's language code.

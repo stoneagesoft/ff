@@ -94,7 +94,8 @@ The installed header surface is organised in two tiers.
 **Public headers** (directly included by library users):
 
 - `ff.h` — engine life-cycle and top-level API: `ff_new`, `ff_eval`,
-  `ff_free`, `ff_exec`, `ff_load`, `ff_abort`, `ff_printf`, `ff_tracef`.
+  `ff_free`, `ff_exec`, `ff_load`, `ff_save`, `ff_abort`, `ff_printf`,
+  `ff_tracef`.
 - `ff_error.h` — error codes and severity flags.
 - `ff_platform.h` — `ff_platform_t` I/O callback struct.
 - `ff_word_flags.h` — the word flags (`FF_WORD_*`) that `ff_word_at()`
@@ -236,11 +237,16 @@ struct ff
     ff_word_t    *compiling;             /* definition being compiled */
     ff_cf_t       cf[FF_CF_DEPTH];       /* its open control structures */
     int           n_cf;
+
+    size_t        load_base;             /* dict.count when the file being loaded began */
+    FILE         *out;                   /* where ff_printf() writes during ff_save() */
 };
 ~~~
 
 `compiling` and `cf` are the compiler's state between `:` and `;`; see
-*Compiling a definition*.
+*Compiling a definition*. `load_base` is where `nth-word` starts
+counting (`SIZE_MAX` at the prompt), and `out` the file `ff_save()` is
+writing; see *Saving the dictionary*.
 
 The `ip` field points into a word's compiled heap and is the program
 counter of the inner interpreter. While `ff_exec` is running the live
@@ -859,9 +865,49 @@ before `does>` is `create` and one `,` per cell, and the defining
 word's name still finds it; the cells go on the stack last first, as
 the first `,` takes the top. So the word keeps running the definer's
 `does>` code. A defining word that does more than that before `does>`
-can't be run back from the cells alone, and `see` describes its word
-instead. Cells that hold addresses — an xt, a string — print as the
-numbers they are.
+can't be run back from the cells alone: the word is `create`, its
+cells and `does-from` the defining word, which gives it the code after
+the definer's first `does>` (`ff_word_does_body`). A word whose code is
+a later `does>` — one a `does>` clause installed while it ran — has no
+source that gives it back, and `see` describes it.
+
+A cell that holds an xt prints as `' name`; one that holds an address
+in the data of a word, or just past its end, as `buf`, `buf 8 +`, or
+`' name >body 8 +` for a word that doesn't leave its address (strictly
+inside a word's data first, so the end of one word isn't taken for the
+start of the next). In a definition such a literal is `[ … ] literal`.
+A word whose name finds a newer word is `n nth-word`, its number among
+the words Forth code defined (`ff_nth_word`); a built-in a newer word
+hides has no number, so a cell holding its xt stays a number, and a
+deferred word calling it says so in a comment. An address in a colon
+definition's code — a string literal's — or in a transient string
+prints as the number it is. A call to a host's word carries its C
+function, not the word: `see` finds the native word with that
+function (`see_native`).
+
+### Saving the dictionary
+
+`ff_save()` writes every word Forth code defined, oldest first, with
+the printers `see` uses (`ff_write_dictionary`), `ff_printf()` sending
+the text to the file (`ff::out`) meanwhile. The file is read by
+`ff_load()` in an engine that has the host's words and the built-ins,
+and makes the words one by one, so what a name finds depends on where
+it is read: the source context (`see_src_t`) holds the words being
+written and the place of the one being written, and a reference is
+checked against the words made by then — a name finds the newest of
+them with that name, or else a host's word or a built-in; `nth-word`
+counts the file's words from where `ff_load()` began
+(`ff::load_base`), so its numbers are places in the file. A value cell
+is read before its word exists (`5 constant k`, the cells for a
+defining word) or after (`variable v ' w v !`), which decides whether
+the word can refer to itself there. A cell that refers to a word the
+file makes later is written as 0 and noted (`see_patch_t`); at the end,
+with every word made, it is stored — `' w is d`, `' w v !`,
+`buf ' t >body 8 + !`. The host's words aren't written: it registers
+them before it loads the file. What can't be written back — `does>`
+code that isn't a definer's first, a built-in a newer word hides — is
+an `FF_ERR_UNSUPPORTED` warning and a comment in the file. A number
+that happens to equal a word's address is taken for that word.
 
 ### `...` escape hatches
 
@@ -1351,7 +1397,12 @@ defining words — words that create other words.
 **`does> …code… ;`** rewrites the most recently created word: its
 `opcode` is changed to `FF_OP_DOES_RUNTIME`, and `ff->ip` (which now
 points at the `does>` body inside the *defining* word) is captured
-into the new word's `does` field. The defining word's compiled
+into the new word's `does` field. **`' definer does-from`** does the
+same from outside the defining word: it finds the code after the
+definer's first `does>` (`ff_word_does_body`, walking the bytecode by
+instruction) and gives it to the newest word, which must be one
+`create` made — so a word can be made from its cells without running
+the definer, as `see` and `ff_save()` write it. The defining word's compiled
 sequence then ends with an early `EXIT` so the defining word's caller
 sees a normal return. Because of that exit, `does>` may not be compiled
 inside a `do` loop or a `{ }` scope, whose run-time state it would leave

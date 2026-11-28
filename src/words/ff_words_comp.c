@@ -193,6 +193,21 @@ const ff_word_def_t FF_COMP_WORDS[] =
                "**create**: следующий за **does>** код. Когда слово выполняется,\n"
                "на стек кладётся адрес его тела, а затем выполняется код,\n"
                "следующий за **does>**.")),
+    _FF_W("does-from", FF_OP_DOES_FROM, "( xt -- )",
+      FF_TR_EN("Run-time action of a defining word\n"
+               "Sets the run-time action of the word created by the last\n"
+               "**create** to that of the defining word *xt*: the code after its\n"
+               "first **does>**. So `create p 2 , 1 , ' pair does-from` makes the\n"
+               "word `1 2 pair p` would, whatever *xt* does before **does>**;\n"
+               "**see** prints a word this way when running its defining word\n"
+               "again wouldn't make it."),
+      FF_TR_RU("Действие определяющего слова\n"
+               "Задаёт слову, созданному последним **create**, действие во время\n"
+               "выполнения определяющего слова *xt* — код после его первого\n"
+               "**does>**. Так `create p 2 , 1 , ' pair does-from` делает то же\n"
+               "слово, что и `1 2 pair p`, что бы *xt* ни делало до **does>**;\n"
+               "так **see** печатает слово, которое не сделать, снова выполнив\n"
+               "его определяющее слово.")),
     FF_WEND
 };
 

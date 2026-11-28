@@ -354,3 +354,46 @@ case FF_OP_DOES:
     if (!ip)
         goto done;
     _FF_NEXT();
+
+/**
+ * ( xt -- )  `does-from` — give the word the last `create` made the
+ * run-time action of the defining word xt: the code after its first
+ * `does>`, as if that word had made it. The xt is checked in every build:
+ * the code it leads to runs whenever the word does.
+ */
+case FF_OP_DOES_FROM:
+    _FF_SL(1);
+    {
+        const ff_word_t *definer = (const ff_word_t *)(intptr_t)tos;
+        if (ff_unlikely(!ff_word_valid(ff, definer)))
+        {
+            _FF_SYNC();
+            ff_fail_bad_xt(ff, definer);
+            goto done;
+        }
+        const ff_int_t *body = ff_word_does_body(definer);
+        if (ff_unlikely(!body))
+        {
+            _FF_SYNC();
+            ff_tracef(ff, FF_SEV_ERROR | FF_ERR_UNSUPPORTED,
+                      FF_TR(ff, FF_TR_EN("'%s' has no does>."),
+                                FF_TR_RU("У «%s» нет does>.")), definer->name);
+            goto done;
+        }
+        /* As for does>: only a word `create` made. */
+        ff_word_t *top = ff_dict_top(&ff->dict);
+        if (ff_unlikely(!top || (top->opcode != FF_OP_CREATE_RUNTIME
+                                 && top->opcode != FF_OP_DOES_RUNTIME)))
+        {
+            _FF_SYNC();
+            ff_tracef(ff, FF_SEV_ERROR | FF_ERR_NOT_IN_DEF,
+                      FF_TR(ff, FF_TR_EN("does-from needs a word made by create; '%s' isn't one."),
+                                FF_TR_RU("does-from нужно слово, созданное create; «%s» не такое.")),
+                      top ? top->name : "");
+            goto done;
+        }
+        top->does = (ff_int_t *)body;
+        ff_word_set_opcode(top, FF_OP_DOES_RUNTIME);
+    }
+    _FF_DROP();
+    _FF_NEXT();

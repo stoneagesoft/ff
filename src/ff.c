@@ -106,6 +106,7 @@ ff_t *ff_new(const ff_platform_t *p)
     ff_tokenizer_init(&ff->tokenizer);
     ff->tokenizer.comment = ff_note_comment;
     ff->tokenizer.comment_ctx = ff;
+    ff->load_base = SIZE_MAX;
 
     return ff;
 }
@@ -936,6 +937,15 @@ void ff_fail_open_file(ff_t *ff, const char *path, int err)
     ff_tracef(ff, FF_SEV_ERROR | FF_ERR_FILE_IO,
               FF_TR(ff, FF_TR_EN("Failed to open file '%s': %s."),
                         FF_TR_RU("Не удалось открыть файл «%s»: %s.")),
+              path, strerror(err));
+}
+
+/** @copydoc ff_fail_write_file */
+void ff_fail_write_file(ff_t *ff, const char *path, int err)
+{
+    ff_tracef(ff, FF_SEV_ERROR | FF_ERR_FILE_IO,
+              FF_TR(ff, FF_TR_EN("Failed to write file '%s': %s."),
+                        FF_TR_RU("Не удалось записать файл «%s»: %s.")),
               path, strerror(err));
 }
 
@@ -2890,6 +2900,9 @@ ff_error_t ff_load(ff_t *ff, const char *path)
     /* The whole file is one evaluation as far as the watchdog goes, and
        one exception boundary: a failing line ends the load. */
     ff_eval_enter(ff);
+    /* `nth-word` counts the words this file defines. */
+    const size_t prev_base = ff->load_base;
+    ff->load_base = ff->dict.count;
 
     FILE *f = ff_open_file(ff, path, "r");
     if (!f)
@@ -2941,8 +2954,46 @@ ff_error_t ff_load(ff_t *ff, const char *path)
         ec = ff_settle(ff, host);
     }
     ff_eval_leave(ff);
+    ff->load_base = prev_base;
     ff->tokenizer.line = prev_line;
     ec = FF_ERR_CODE(ec);
+    return host ? ff_host_leave(ff, ec) : ec;
+}
+
+/** @copydoc ff_save */
+ff_error_t ff_save(ff_t *ff, const char *path)
+{
+    const bool host = ff_idle(ff);
+    if (host)
+        ff_host_enter(ff);
+
+    if (!path || !*path)
+        return FF_OK;
+
+    if (ff->state & FF_STATE_THROWN)
+        return ff->throw_code == FF_THROW_QUIT ? FF_OK : FF_ERR_CODE(ff->error);
+
+    FILE *f = ff_open_file(ff, path, "w");
+    if (!f)
+    {
+        ff_fail_open_file(ff, path, errno);
+        return FF_ERR_FILE_IO;
+    }
+
+    /* ff_printf() writes to the file while the words are written. */
+    FILE *prev_out = ff->out;
+    ff->out = f;
+    ff_error_t ec = ff_write_dictionary(ff) ? FF_OK : FF_ERR_OOM;
+    ff->out = prev_out;
+
+    int err = ferror(f) ? EIO : 0;
+    if (fclose(f) != 0 && !err)
+        err = errno;
+    if (err && ec == FF_OK)
+    {
+        ff_fail_write_file(ff, path, err);
+        ec = FF_ERR_FILE_IO;
+    }
     return host ? ff_host_leave(ff, ec) : ec;
 }
 
@@ -3127,10 +3178,17 @@ int64_t ff_throw_code(const ff_t *ff)
 /** @copydoc ff_printf */
 int ff_printf(ff_t *ff, const char *fmt, ...)
 {
+    va_list args;
+    if (ff->out)
+    {
+        va_start(args, fmt);
+        const int n = vfprintf(ff->out, fmt, args);
+        va_end(args);
+        return n;
+    }
     if (!ff->platform.vprintf)
         return 0;
 
-    va_list args;
     va_start(args, fmt);
     const int n = ff->platform.vprintf(ff->platform.context, fmt, args);
     va_end(args);

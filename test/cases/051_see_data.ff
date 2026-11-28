@@ -7,7 +7,8 @@
 \ gets the cells that aren't zero, as `!` stores them; a `defer` the word
 \ it calls. A word built with `does>` is its defining word run again —
 \ with its cells, the last on the stack first — when the part before
-\ `does>` is `create` and a `,` per cell; else `see` describes it.
+\ `does>` is `create` and a `,` per cell; else `create`, its cells and
+\ `does-from` the defining word.
 
 variable v
 see v

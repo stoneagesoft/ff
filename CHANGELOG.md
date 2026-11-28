@@ -115,6 +115,32 @@ the project follows [Semantic Versioning](https://semver.org/).
   `FF_WORD_DOES` and `FF_WORD_SHADOWED`
   are for word info only, worked out when a word is described, and
   reading a word doesn't mark it used (`test_word_info`).
+- **`ff_save()` saves the dictionary as source,** the counterpart of
+  `ff_load()`: every word Forth code defined, oldest first, as source
+  that makes it again as it is — colon definitions as `see` prints them,
+  data words with their contents. A cell that holds an xt, or an
+  address in the data of a word, is written as source that leaves it
+  (`' greet`, `buf 8 +`); one that refers to a word defined after it is
+  0 at first and stored at the end of the file. The host's words are
+  not written: it registers them before loading the file. What can't be
+  written back — `does>` code that isn't the first `does>` of a defining
+  word, a built-in a newer word of its name hides — is warned about
+  (`FF_ERR_UNSUPPORTED`). `ff_printf()` writes to the file meanwhile
+  (`test_save`).
+- **`does-from ( xt -- )`** gives the word the last `create` made the
+  run-time action of the defining word *xt*, the code after its first
+  `does>`: `create p 2 , 1 , ' pair does-from` makes the word
+  `1 2 pair p` would, whatever the defining word does before `does>`.
+  `see` and `ff_save()` write such a word that way when running its
+  defining word again wouldn't make it, instead of describing it (test
+  case `052_does_from`).
+- **`nth-word ( n -- xt )`** finds the *n*-th word, counting from 1, the
+  file being loaded has defined so far — at the prompt, the *n*-th word
+  Forth code defined. It reaches a word whose name a later word took;
+  `see` and `ff_save()` refer to such a word with it, and `see` prints a
+  cell that holds an xt or an address in a word's data as the source
+  that leaves it, `[ … ] literal` in a definition (test case
+  `053_nth_word`).
 - `FF_EVAL_DEPTH` (CMake `-DFF_EVAL_DEPTH=16`, default 256) bounds the
   evaluations in progress at once — the host's `ff_eval()` or
   `ff_load()` and every `evaluate` and `load` inside it. Past it
@@ -124,6 +150,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`see` of a call to a host's word** (`ff_register()`) prints the
+  word's name; it printed `<native>`, as the call carries the C function
+  rather than the word (`test_save`).
 - **`see` of a single-precision real** (`FF_32BIT`) prints its shortest
   form — `-0.00225`, not `-0.00224999990314245`: the digits are counted
   up until the text reads back as the same value, where 15 and then 17

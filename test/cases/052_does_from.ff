@@ -1,0 +1,36 @@
+\ ff-test: lines
+\ `does-from` gives the word the last `create` made the run-time action
+\ of a defining word: the code after its first `does>`, as if that word
+\ had made it — whatever the defining word does before `does>`. `see`
+\ prints such a word that way when running its defining word again
+\ wouldn't make it.
+
+: counter create 0 , does> 1 over +! @ ;
+create c 10 , ' counter does-from
+c . c .
+see c
+: twice create dup , , does> @ ;
+create t 7 , 7 , ' twice does-from
+t .
+see t
+5 twice five
+see five
+\ A word already made by a defining word can be given another's action.
+create u 3 , ' counter does-from  ' twice does-from
+u .
+
+\ The xt must be a defining word, and the newest word one `create` made.
+: plain ;
+' plain does-from
+create x  ' dup does-from
+: y ;
+' twice does-from
+5 does-from
+
+\ A word whose code is a later `does>` of its defining word: `see`
+\ describes it.
+: multi create 0 , does> drop 1 does> drop 2 ;
+multi m
+see m
+m . m .
+see m
