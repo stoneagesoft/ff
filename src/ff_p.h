@@ -17,6 +17,7 @@
 #include <ff.h>
 #include <ff_error.h>
 #include <ff_platform.h>
+#include <ff_word_flags.h>
 
 /* Internal definitions */
 #include <ff_base_p.h>
@@ -35,7 +36,6 @@
 #include <ff_tokenizer_p.h>
 #include <ff_types_p.h>
 #include <ff_word_def_p.h>
-#include <ff_word_flags_p.h>
 #include <ff_word_p.h>
 
 #include <signal.h>

@@ -922,6 +922,126 @@ static void test_table_oom(void)
     ff_free(ff);
 }
 
+/* The index of the first word named @p name at or after @p from, with
+   its info in @p info; SIZE_MAX if there is none. */
+static size_t find_word_info(const ff_t *ff, const char *name, size_t from,
+                             ff_word_info_t *info)
+{
+    for (size_t i = from; i < ff_word_count(ff); ++i)
+        if (ff_word_at(ff, i, info) && strcmp(info->name, name) == 0)
+            return i;
+    return SIZE_MAX;
+}
+
+static void nat_noop(ff_t *ff)
+{
+    (void)ff;
+}
+
+/* ff_word_count() and ff_word_at(): a word of every kind Forth code
+   makes, with its flags and data, a host word and built-ins; the order
+   of the dictionary, shadowing, `forget`; and reading a word doesn't
+   mark it used. */
+static void test_word_info(void)
+{
+    static const ff_native_word_t HOST_WORDS[] =
+    {
+        FF_NATIVE("host-noop", nat_noop, NULL),
+        FF_NATIVE_END,
+    };
+    const ff_word_flags_t KINDS = FF_WORD_COLON | FF_WORD_CREATE | FF_WORD_CONSTANT
+                                  | FF_WORD_ARRAY | FF_WORD_DEFER | FF_WORD_DOES;
+    ff_word_info_t info;
+
+    ff_t *ff = new_engine(1000000);
+    CHECK(ff_register(ff, HOST_WORDS) == FF_OK);
+    CHECK(ff_eval(ff, ": sq dup * ;  variable v  create buf 3 , 4 , 5 ,  7 constant seven  "
+                      "5 array arr  defer d  : maker create , does> @ ;  9 maker nine  "
+                      ": im ; immediate") == FF_OK);
+
+    const size_t host = find_word_info(ff, "host-noop", 0, &info);
+    CHECK(host != SIZE_MAX);
+    CHECK((info.flags & (FF_WORD_HOST | FF_WORD_NATIVE)) == (FF_WORD_HOST | FF_WORD_NATIVE));
+    CHECK(!(info.flags & (FF_WORD_STATIC | KINDS)) && !info.data && info.data_size == 0);
+
+    const size_t sq = find_word_info(ff, "sq", 0, &info);
+    CHECK(sq != SIZE_MAX && sq > host);
+    CHECK((info.flags & KINDS) == FF_WORD_COLON);
+    CHECK(!(info.flags & (FF_WORD_SHADOWED | FF_WORD_IMMEDIATE)) && !info.data);
+
+    ff_word_info_t v;
+    const size_t v_at = find_word_info(ff, "v", 0, &v);
+    CHECK(v_at > sq && (v.flags & KINDS) == FF_WORD_CREATE);
+    CHECK(v.data && v.data_size == sizeof(ff_int_t));
+
+    const size_t buf = find_word_info(ff, "buf", 0, &info);
+    CHECK(buf > v_at && (info.flags & KINDS) == FF_WORD_CREATE);
+    CHECK(info.data_size == 3 * sizeof(ff_int_t) && ((const ff_int_t *)info.data)[2] == 5);
+
+    const size_t seven = find_word_info(ff, "seven", 0, &info);
+    CHECK(seven > buf && (info.flags & KINDS) == FF_WORD_CONSTANT);
+    CHECK(info.data_size == sizeof(ff_int_t) && *(const ff_int_t *)info.data == 7);
+
+    const size_t arr = find_word_info(ff, "arr", 0, &info);
+    CHECK(arr > seven && (info.flags & KINDS) == FF_WORD_ARRAY);
+    CHECK(info.data_size == 5 * sizeof(ff_int_t));
+
+    const size_t d = find_word_info(ff, "d", 0, &info);
+    CHECK(d > arr && (info.flags & KINDS) == FF_WORD_DEFER);
+    CHECK(info.data_size == sizeof(ff_int_t));
+
+    const size_t maker = find_word_info(ff, "maker", 0, &info);
+    CHECK(maker > d && (info.flags & KINDS) == FF_WORD_COLON);
+
+    const size_t nine = find_word_info(ff, "nine", 0, &info);
+    CHECK(nine > maker && (info.flags & KINDS) == FF_WORD_DOES);
+    CHECK(info.data_size >= sizeof(ff_int_t) && *(const ff_int_t *)info.data == 9);
+
+    const size_t im = find_word_info(ff, "im", 0, &info);
+    CHECK(im > nine && (info.flags & KINDS) == FF_WORD_COLON);
+    CHECK(info.flags & FF_WORD_IMMEDIATE);
+
+    /* Built-ins come last, and have no kind. `dup` was looked up when
+       `sq` was compiled; `rot` never was, and reading it twice doesn't
+       mark it. */
+    const size_t dup = find_word_info(ff, "dup", 0, &info);
+    CHECK(dup != SIZE_MAX && dup > im);
+    CHECK((info.flags & FF_WORD_STATIC) && !(info.flags & (FF_WORD_HOST | KINDS)));
+    CHECK(info.flags & FF_WORD_USED);
+    const size_t rot = find_word_info(ff, "rot", 0, &info);
+    CHECK(rot != SIZE_MAX && !(info.flags & FF_WORD_USED));
+    CHECK(ff_word_at(ff, rot, &info) && !(info.flags & FF_WORD_USED));
+
+    const size_t count = ff_word_count(ff);
+    CHECK(!ff_word_at(ff, count, &info));
+
+    /* The data is the word's own: a value written there is what Forth
+       code reads. */
+    *(ff_int_t *)v.data = 42;
+    reset_output();
+    CHECK(ff_eval(ff, "v @ .") == FF_OK);
+    CHECK(strstr(g_out, "42") != NULL);
+
+    /* A newer word with the same name shadows the older one — a word of
+       Forth code's or a built-in. */
+    CHECK(ff_eval(ff, ": sq 1 ;  : tuck ;") == FF_OK);
+    CHECK(ff_word_count(ff) == count + 2);
+    CHECK(ff_word_at(ff, sq, &info) && (info.flags & FF_WORD_SHADOWED));
+    CHECK(find_word_info(ff, "sq", sq + 1, &info) != SIZE_MAX);
+    CHECK(!(info.flags & FF_WORD_SHADOWED));
+    CHECK(find_word_info(ff, "tuck", 0, &info) < dup + 2 && !(info.flags & FF_WORD_SHADOWED));
+    const size_t tuck = find_word_info(ff, "tuck", dup + 2, &info);
+    CHECK(tuck != SIZE_MAX && (info.flags & FF_WORD_STATIC) && (info.flags & FF_WORD_SHADOWED));
+
+    /* `forget` takes the word and all after it. */
+    CHECK(ff_eval(ff, "forget nine") == FF_OK);
+    CHECK(ff_word_count(ff) == count - 2);
+    CHECK(find_word_info(ff, "nine", 0, &info) == SIZE_MAX);
+    CHECK(ff_word_at(ff, sq, &info) && strcmp(info.name, "sq") == 0);
+    CHECK(!(info.flags & FF_WORD_SHADOWED));
+    ff_free(ff);
+}
+
 #if FF_WITH_SYSTEM && FF_WITH_FILES
 static int  g_commands;
 static char g_last_command[64];
@@ -1258,6 +1378,7 @@ int main(void)
     test_memory_limit();
     test_unused();
     test_table_oom();
+    test_word_info();
 #if FF_WITH_SYSTEM && FF_WITH_FILES
     test_sandbox();
 #endif

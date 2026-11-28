@@ -91,6 +91,15 @@ the project follows [Semantic Versioning](https://semver.org/).
   heap may not have in one piece; and under a `mem_limit` of 64 KiB the
   slab, cut down to the limit, took all of it, so the next definition
   failed with -8.
+- **Dictionary introspection** for hosts that list or save what is
+  defined: `ff_word_count()` and `ff_word_at()` describe each word —
+  its name, flags and data cells — the host's words and Forth code's in
+  the order they were added, then the built-ins. The word flags
+  (`enum ff_word_flag`) are public now, moved from `ff_word_flags_p.h`
+  to `ff_word_flags.h`, which `ff.h` includes; `FF_WORD_COLON` …
+  `FF_WORD_DOES` and `FF_WORD_SHADOWED`
+  are for word info only, worked out when a word is described, and
+  reading a word doesn't mark it used (`test_word_info`).
 - `FF_EVAL_DEPTH` (CMake `-DFF_EVAL_DEPTH=16`, default 256) bounds the
   evaluations in progress at once — the host's `ff_eval()` or
   `ff_load()` and every `evaluate` and `load` inside it. Past it

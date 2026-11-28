@@ -654,41 +654,46 @@ bool ff_dict_is_builtin(const ff_dict_t *d, const ff_word_t *w)
     return ff_dict_builtin_index(d, w) != (size_t)-1;
 }
 
-/** @copydoc ff_dict_lookup */
-ff_word_t *ff_dict_lookup(ff_dict_t *d, const char *name)
+/** @copydoc ff_dict_peek */
+const ff_word_t *ff_dict_peek(const ff_dict_t *d, const char *name)
 {
     size_t hash = (size_t)ff_dict_hash(name);
 
     /* User words first — they shadow built-ins per Forth tradition. */
     size_t i = hash & (d->bucket_count - 1);
-    for (ff_word_t *w = d->buckets[i]; w; w = w->next_bucket)
-    {
+    for (const ff_word_t *w = d->buckets[i]; w; w = w->next_bucket)
         if (ff_dict_name_eq(w->name, name))
-        {
-            w->flags |= FF_WORD_USED;
             return w;
-        }
-    }
 
-    /* Fall through to shared built-ins. The pool is read-only across
-       instances, so the USED bit is recorded in this dict's bitmap
-       instead of being written into the shared word's flags. */
+    /* Then the shared built-ins. */
     if (d->builtins)
     {
         size_t bi = hash & (d->builtins->bucket_count - 1);
-        for (ff_word_t *w = d->builtins->buckets[bi]; w; w = w->next_bucket)
-        {
+        for (const ff_word_t *w = d->builtins->buckets[bi]; w; w = w->next_bucket)
             if (ff_dict_name_eq(w->name, name))
-            {
-                size_t pi = ff_dict_builtin_index(d, w);
-                if (pi != (size_t)-1 && d->builtins_used)
-                    d->builtins_used[pi >> 3] |= (uint8_t)(1u << (pi & 7));
                 return w;
-            }
-        }
     }
 
     return NULL;
+}
+
+/** @copydoc ff_dict_lookup */
+ff_word_t *ff_dict_lookup(ff_dict_t *d, const char *name)
+{
+    /* The dictionary owns its words, so the found one may be marked. */
+    ff_word_t *w = (ff_word_t *)ff_dict_peek(d, name);
+    if (!w)
+        return NULL;
+
+    /* The shared built-in pool is read-only across instances, so a
+       built-in's USED bit is recorded in this dict's bitmap instead of
+       being written into the shared word's flags. */
+    size_t pi = ff_dict_builtin_index(d, w);
+    if (pi == (size_t)-1)
+        w->flags |= FF_WORD_USED;
+    else if (d->builtins_used)
+        d->builtins_used[pi >> 3] |= (uint8_t)(1u << (pi & 7));
+    return w;
 }
 
 size_t ff_dict_total_count(const ff_dict_t *d)

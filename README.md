@@ -162,6 +162,18 @@ add_subdirectory(3rdparty/ff)
 target_link_libraries(my_app PRIVATE ff::ff)
 ```
 
+A host can list what is defined — to complete a word, or to save a
+program's words. `ff_word_at()` describes a word by its place in the
+dictionary: its name, its flags (`FF_WORD_*`: immediate, built-in, a
+host word, a `:` definition, a `create` word, …) and its data cells:
+
+```c
+ff_word_info_t info;
+for (size_t i = 0; i < ff_word_count(ff); ++i)
+    if (ff_word_at(ff, i, &info) && !(info.flags & (FF_WORD_HIDDEN | FF_WORD_SHADOWED)))
+        puts(info.name);    /* every word a name finds */
+```
+
 
 ## Stack scopes
 

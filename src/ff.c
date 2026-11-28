@@ -334,6 +334,58 @@ size_t ff_unused(const ff_t *ff)
     return room < (size_t)FF_INT_MAX ? room : (size_t)FF_INT_MAX;
 }
 
+/** @copydoc ff_word_count */
+size_t ff_word_count(const ff_t *ff)
+{
+    return ff_dict_total_count(&ff->dict);
+}
+
+/** @copydoc ff_word_at */
+bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info)
+{
+    const ff_dict_t *d = &ff->dict;
+    const ff_word_t *w = ff_dict_word_at(d, index);
+    if (!w)
+        return false;
+
+    /* The engine's own flags, USED as this engine sees it: a shared
+       built-in's is kept in a bitmap per engine, not in the word. */
+    ff_word_flags_t flags = w->flags & ~(ff_word_flags_t)FF_WORD_USED;
+    if (ff_dict_word_was_used(d, w))
+        flags |= FF_WORD_USED;
+
+    /* What made the word follows from the opcode it runs; `does>`
+       changes a `create` word's opcode, and so its flag, later on. */
+    switch (w->opcode)
+    {
+        case FF_OP_NEST:             flags |= FF_WORD_COLON;    break;
+        case FF_OP_CREATE_RUNTIME:   flags |= FF_WORD_CREATE;   break;
+        case FF_OP_CONSTANT_RUNTIME: flags |= FF_WORD_CONSTANT; break;
+        case FF_OP_ARRAY_RUNTIME:    flags |= FF_WORD_ARRAY;    break;
+        case FF_OP_DEFER_RUNTIME:    flags |= FF_WORD_DEFER;    break;
+        case FF_OP_DOES_RUNTIME:     flags |= FF_WORD_DOES;     break;
+        default:                     break;
+    }
+
+    /* Shadowed: its name finds a newer word. */
+    if (ff_dict_peek(d, w->name) != w)
+        flags |= FF_WORD_SHADOWED;
+
+    info->name = w->name;
+    info->flags = flags;
+    if (ff_word_holds_data(w))
+    {
+        info->data = w->heap.data;
+        info->data_size = w->heap.size * sizeof(ff_int_t);
+    }
+    else
+    {
+        info->data = NULL;
+        info->data_size = 0;
+    }
+    return true;
+}
+
 /** @copydoc ff_pop_real */
 bool ff_pop_real(ff_t *ff, double *out)
 {

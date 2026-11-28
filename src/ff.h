@@ -14,6 +14,7 @@
 #include <ff_error.h>
 #include <ff_tr.h>
 #include <ff_version.h>
+#include <ff_word_flags.h>
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -456,6 +457,49 @@ bool ff_push_str(ff_t *ff, const char *s, size_t len);
  *         the cell isn't the address of a string the engine holds.
  */
 bool ff_pop_str(ff_t *ff, const char **out);
+
+/* ===================================================================
+ * Dictionary introspection
+ *
+ * For hosts that list or save what is defined — completion, saving a
+ * program's words. The dictionary is read by index: first the words the
+ * host registered and the words Forth code defined, in the order they
+ * were added, then ff's built-ins. An index holds until a word is
+ * defined or forgotten.
+ * =================================================================== */
+
+/**
+ * @struct ff_word_info
+ * @brief A dictionary word, as ff_word_at() describes it.
+ */
+typedef struct ff_word_info
+{
+    const char     *name;      /**< The word's name; valid while the word exists. */
+    ff_word_flags_t flags;     /**< OR of FF_WORD_* flags (ff_word_flags.h). A word Forth code
+                                    defined has one of FF_WORD_COLON … FF_WORD_DOES; a
+                                    built-in or a host word has none. */
+    void           *data;      /**< The data cells of an FF_WORD_CREATE, FF_WORD_CONSTANT,
+                                    FF_WORD_ARRAY, FF_WORD_DEFER or FF_WORD_DOES word, NULL for
+                                    the rest; writable, so a host can restore saved values. */
+    size_t          data_size; /**< Bytes at @ref data. */
+} ff_word_info_t;
+
+/**
+ * @param ff Engine instance.
+ * @return How many words the dictionary holds, built-ins included.
+ */
+size_t ff_word_count(const ff_t *ff);
+
+/**
+ * Describe the word at @p index, in the order given above. Reading a
+ * word doesn't mark it used.
+ *
+ * @param ff    Engine instance.
+ * @param index 0 to ff_word_count() − 1.
+ * @param info  Filled in on success.
+ * @return false if there is no word at @p index (@p info is left as it was).
+ */
+bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info);
 
 #ifdef __cplusplus
 }

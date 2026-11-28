@@ -16,7 +16,7 @@
 #include <ff_opcode_p.h>
 #include <ff_scope_p.h>
 #include <ff_types_p.h>
-#include <ff_word_flags_p.h>
+#include <ff_word_flags.h>
 
 #include <stdbool.h>
 #include <stddef.h>

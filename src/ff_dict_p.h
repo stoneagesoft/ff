@@ -84,6 +84,17 @@ void ff_dict_destroy(ff_dict_t *d);
 ff_word_t *ff_dict_top(ff_dict_t *d);
 
 /**
+ * Look a word up by name as ff_dict_lookup() does, without marking it
+ * used: for introspection (ff_word_at()), which must not change what
+ * `wordsused` reports.
+ *
+ * @param d    Dictionary.
+ * @param name Word name.
+ * @return The word the name finds, or NULL.
+ */
+const ff_word_t *ff_dict_peek(const ff_dict_t *d, const char *name);
+
+/**
  * Look up a word by name, case-insensitively. Sets @ref FF_WORD_USED
  * on a hit so the `wordsused` introspection can report touched
  * built-ins.

@@ -97,6 +97,8 @@ The installed header surface is organised in two tiers.
   `ff_free`, `ff_exec`, `ff_load`, `ff_abort`, `ff_printf`, `ff_tracef`.
 - `ff_error.h` — error codes and severity flags.
 - `ff_platform.h` — `ff_platform_t` I/O callback struct.
+- `ff_word_flags.h` — the word flags (`FF_WORD_*`) that `ff_word_at()`
+  reports of a word (see *Dictionary*); `ff.h` includes it.
 - `ff_tr.h` — translations: the language markers, `FF_TR`, the
   language of an engine (see *Translations*).
 
@@ -124,7 +126,7 @@ definitions (no corresponding struct body):
 
 `ff_types_p.h`, `ff_config_p.h`, `ff_opcode_p.h`, `ff_state_p.h`,
 `ff_throw_p.h`, `ff_cf_p.h`, `ff_mem_p.h`, `ff_base_p.h`, `ff_token_p.h`,
-`ff_tok_state_p.h`, `ff_word_flags_p.h`, `ff_word_def_p.h`.
+`ff_tok_state_p.h`, `ff_word_def_p.h`.
 
 **Implementation files** in `src/` (one `.c` per subsystem):
 
@@ -1180,7 +1182,8 @@ newest-first, so a newly defined word shadows an older one with the same
 name. Names are hashed and compared with ASCII letters folded to lower
 case and every other byte as it is, so `Dup` finds `dup` but `É` is not
 `é`. On a hit the word's `FF_WORD_USED` flag is set
-— `wordsunused` consults it to report dead definitions.
+— `wordsunused` consults it to report dead definitions. `ff_dict_peek`
+looks a name up the same way without setting it, for introspection.
 
 **Append** (`ff_dict_append`) puts the word at the end of `words`, in
 place in `by_addr`, and at the head of its hash bucket; the table
@@ -1195,6 +1198,20 @@ definition that went on growing after a word was created between its
 **Remove** (`ff_dict_remove`) takes out one word and leaves the words
 after it in place. The compiler uses it to drop a definition that failed:
 nothing older can refer to it.
+
+**Introspection** is for hosts: `ff_word_count()` and `ff_word_at()`
+read the dictionary by index — the host's words and Forth code's in
+the order they were added, then the built-ins, the order
+`ff_dict_word_at` already keeps. `ff_word_at()` reports a word's name,
+its data cells (for `create`, `constant`, `array`, `defer` and `does>`
+words) and its flags: the engine's own (`FF_WORD_IMMEDIATE`,
+`FF_WORD_STATIC`, `FF_WORD_HOST`, …, with `FF_WORD_USED` of a built-in
+read from the engine's bitmap) and, for word info only, what made the
+word — `FF_WORD_COLON` … `FF_WORD_DOES`, from the opcode it runs —
+and `FF_WORD_SHADOWED` when its name finds a newer word
+(`ff_dict_peek`). The engine never stores or reads those: the opcode
+stays the one record of a word's kind, and `does>` changing it changes
+what is reported.
 
 The static pool is filled once per process by `ff_builtins_init`,
 which walks the per-category `FF_*_WORDS` registration tables and
