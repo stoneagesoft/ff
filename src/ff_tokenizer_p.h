@@ -74,4 +74,13 @@ struct ff_tokenizer
     ff_real_t real_val;              /**< Decoded real when token kind is FF_TOKEN_REAL. */
     bool truncated;                  /**< The just-scanned token/string overran FF_TOKEN_SIZE and was cut. */
     bool bad_escape;                 /**< The just-scanned string held a malformed `\x` / `\u` / `\U` escape. */
+
+    /**
+     * Called with each comment the tokenizer skips, as written — `( … )`,
+     * or `\ …` up to its newline — so the engine can keep the comments of
+     * a definition; NULL just skips them. @p more: the text goes on with
+     * a `(` comment an earlier call left open.
+     */
+    void (*comment)(void *ctx, const char *text, size_t len, bool more);
+    void *comment_ctx;               /**< Passed to @ref comment. */
 };

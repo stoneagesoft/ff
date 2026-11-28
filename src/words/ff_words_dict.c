@@ -284,6 +284,7 @@ typedef struct
     ff_t *ff;
     int   indent;          /* logical indent for the next emit */
     int   at_line_start;   /* 1 = nothing on current line; need to emit indent first */
+    int   head_done;       /* 1 = the comments right after the name are out already */
 } see_printer_t;
 
 /* Start the next item on the current line: lay down the indent on the
@@ -352,6 +353,29 @@ static void see_continue(see_printer_t *p, const char *kw)
     see_newline(p, outer);
     see_text(p, "%s", kw);
     see_newline(p, outer + 1);
+}
+
+/* The comments @p owner kept at bytecode offset @p off (ff_comment):
+   those with @p nth `then`s and `begin`s before them there — or, with
+   @p rest, @p nth or more. Each goes out as written; a `\` comment
+   runs to the end of its line, so the line ends after it. */
+static void see_comments(see_printer_t *p, const ff_word_t *owner, size_t off,
+                         unsigned nth, int rest)
+{
+    if (!owner)
+        return;
+    for (size_t i = 0; i < owner->comments_len; ++i)
+    {
+        const ff_comment_t *c = &owner->comments[i];
+        if (c->offset != off || (rest ? c->nth < nth : c->nth != nth))
+            continue;
+        if (p->head_done && off == 0 && c->nth == 0)
+            continue;
+        see_lead(p);
+        ff_printf(p->ff, "%s", c->text);
+        if (c->text[0] == '\\')
+            see_newline(p, p->indent);
+    }
 }
 
 /* Call after popping a frame. When that uncovers the IF frame of a
@@ -558,12 +582,19 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
     size_t pos = 0;
     while (pos < size)
     {
+        /* Comments go before the code compiled after them, and among
+           the `then`s and the `begin` here after as many as came
+           before them in the source. A `loop` that closes here
+           compiled its code before this offset: it comes first. */
+        unsigned marks = 0;
         while (top > 0
                && (stack[top - 1].kind == SEE_F_IF
                        || stack[top - 1].kind == SEE_F_ELSE
                        || stack[top - 1].kind == SEE_F_DO)
                && stack[top - 1].end == pos)
         {
+            if (stack[top - 1].kind != SEE_F_DO)
+                see_comments(pr, sig_owner, sig_bias + pos, marks++, 0);
             see_close(pr,
                       stack[top - 1].kind == SEE_F_DO ? "loop" : "then");
             top--;
@@ -581,8 +612,10 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
             stack[top].late      = 0;
             stack[top].end       = loop_end[pos] - 1;
             top++;
+            see_comments(pr, sig_owner, sig_bias + pos, marks++, 0);
             see_open(pr, "begin");
         }
+        see_comments(pr, sig_owner, sig_bias + pos, marks, 1);
 
         ff_opcode_t op = (ff_opcode_t)cells[pos];
 
@@ -942,20 +975,55 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
         }
     }
 
+    unsigned marks = 0;
     while (top > 0
            && (stack[top - 1].kind == SEE_F_IF
                    || stack[top - 1].kind == SEE_F_ELSE
                    || stack[top - 1].kind == SEE_F_DO)
            && stack[top - 1].end == size)
     {
+        if (stack[top - 1].kind != SEE_F_DO)
+            see_comments(pr, sig_owner, sig_bias + size, marks++, 0);
         see_close(pr,
                   stack[top - 1].kind == SEE_F_DO ? "loop" : "then");
         top--;
         see_uncover(pr, stack, top);
     }
+    see_comments(pr, sig_owner, sig_bias + size, marks, 1);
 
 out:
     free(loop_end);
+}
+
+/* Cells of a data word `see` puts on a line. */
+#define SEE_DATA_PER_LINE 8
+
+/* How many zero cells start at @p i of @p cells, up to @p n. */
+static size_t see_zero_run(const ff_int_t *cells, size_t i, size_t n)
+{
+    size_t run = 0;
+    while (i + run < n && cells[i + run] == 0)
+        ++run;
+    return run;
+}
+
+/* True if running the defining word @p parent again remakes @p w, a
+   word it built: the part before its `does>` is `create` and one `,`
+   per cell of @p w, @p w runs the code after that `does>`, and the
+   parent's name still finds it. */
+static bool see_definer_takes_cells(const ff_t *ff, const ff_word_t *parent,
+                                    const ff_word_t *w)
+{
+    const ff_int_t *code = parent->heap.data;
+    size_t k = w->heap.size;
+    if (parent->heap.size < k + 3 || w->does != code + k + 2)
+        return false;
+    if (code[0] != FF_OP_CREATE || code[k + 1] != FF_OP_DOES)
+        return false;
+    for (size_t i = 1; i <= k; ++i)
+        if (code[i] != FF_OP_COMMA)
+            return false;
+    return ff_dict_peek(&ff->dict, parent->name) == parent;
 }
 
 /* Find the dictionary word whose heap contains the given pointer.
@@ -980,53 +1048,88 @@ void ff_w_see_impl(ff_t *ff)
     if (!w)
         return;
 
-    if (ff_word_is_native(w))
-    {
-        ff_printf(ff, FF_TR(ff, FF_TR_EN("%s is a native word.\n"),
-                                FF_TR_RU("%s — нативное слово.\n")), w->name);
-        return;
-    }
-
-    /* Words whose body is data (not bytecode) get a one-line summary
-       in the form that would have created them. Bytecode-walking only
-       makes sense for colon-defs (opcode = FF_OP_NEST / _TNEST). */
+    /* Words whose body is data (not bytecode) print as the source that
+       makes them as they are now — their contents too — so the text
+       compiles back to the same word. Bytecode-walking only makes sense
+       for colon-defs (opcode = FF_OP_NEST / _TNEST). */
+    const char *immediate = (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "";
+    const ff_int_t *cells = w->heap.data;
+    const size_t n = w->heap.size;
     if (w->opcode == FF_OP_CONSTANT_RUNTIME)
     {
-        ff_printf(ff, "%" FF_PRIdCELL " constant %s\n",
-                  w->heap.size ? w->heap.data[0] : 0, w->name);
+        ff_printf(ff, "%" FF_PRIdCELL " constant %s%s\n", n ? cells[0] : 0, w->name, immediate);
         return;
     }
     if (w->opcode == FF_OP_CREATE_RUNTIME)
     {
-        /* Whole sentences for one cell and for many: the Russian names
-           the count without agreeing with it, so it is the same in both. */
-        if (w->heap.size == 1)
-            ff_printf(ff, FF_TR(ff, FF_TR_EN("create %s  ( %zu cell reserved )\n"),
-                                    FF_TR_RU("create %s  ( зарезервировано ячеек: %zu )\n")),
-                      w->name, w->heap.size);
+        if (n == 1)
+        {
+            /* One cell: as `variable` makes it, with the value it holds. */
+            ff_printf(ff, "variable %s", w->name);
+            if (cells[0])
+                ff_printf(ff, " %" FF_PRIdCELL " %s !", cells[0], w->name);
+        }
         else
-            ff_printf(ff, FF_TR(ff, FF_TR_EN("create %s  ( %zu cells reserved )\n"),
-                                    FF_TR_RU("create %s  ( зарезервировано ячеек: %zu )\n")),
-                      w->name, w->heap.size);
+        {
+            /* The cells as `,` lays them down, a run of zeros as `allot`
+               does; with many, a line of them at a time below `create`. */
+            size_t items = 0;
+            for (size_t i = 0; i < n; ++items)
+                i += see_zero_run(cells, i, n) >= 2 ? see_zero_run(cells, i, n) : 1;
+            size_t on_line = items > SEE_DATA_PER_LINE ? SEE_DATA_PER_LINE : 0;
+            ff_printf(ff, "create %s", w->name);
+            for (size_t i = 0; i < n; ++on_line)
+            {
+                if (on_line == SEE_DATA_PER_LINE)
+                {
+                    ff_printf(ff, "\n   ");
+                    on_line = 0;
+                }
+                size_t run = see_zero_run(cells, i, n);
+                if (run >= 2)
+                {
+                    ff_printf(ff, " %zu allot", run);
+                    i += run;
+                }
+                else
+                    ff_printf(ff, " %" FF_PRIdCELL " ,", cells[i++]);
+            }
+        }
+        ff_printf(ff, "%s\n", immediate);
         return;
     }
     if (w->opcode == FF_OP_ARRAY_RUNTIME)
     {
-        ff_printf(ff, "%zu array %s\n", w->heap.size, w->name);
+        /* The array, then the cells that aren't zero, as `!` stores them;
+           with many, a line of them at a time below it. */
+        size_t items = 0;
+        for (size_t i = 0; i < n; ++i)
+            items += cells[i] != 0;
+        size_t on_line = items > SEE_DATA_PER_LINE / 2 ? SEE_DATA_PER_LINE / 2 : 0;
+        ff_printf(ff, "%zu array %s", n, w->name);
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (!cells[i])
+                continue;
+            if (on_line == SEE_DATA_PER_LINE / 2)
+            {
+                ff_printf(ff, "\n   ");
+                on_line = 0;
+            }
+            ff_printf(ff, " %" FF_PRIdCELL " %zu %s !", cells[i], i, w->name);
+            ++on_line;
+        }
+        ff_printf(ff, "%s\n", immediate);
         return;
     }
     if (w->opcode == FF_OP_DEFER_RUNTIME)
     {
-        const ff_word_t *target =
-            w->heap.size
-                ? (const ff_word_t *)(intptr_t)w->heap.data[0]
-                : NULL;
+        /* The word it calls, as `is` set it. */
+        const ff_word_t *target = n ? (const ff_word_t *)(intptr_t)cells[0] : NULL;
         if (target && ff_word_valid(ff, target))
-            ff_printf(ff, FF_TR(ff, FF_TR_EN("defer %s  ( currently: ' %s is %s )\n"),
-                                    FF_TR_RU("defer %s  ( сейчас: ' %s is %s )\n")),
-                      w->name, target->name, w->name);
+            ff_printf(ff, "defer %s ' %s is %s%s\n", w->name, target->name, w->name, immediate);
         else
-            ff_printf(ff, "defer %s\n", w->name);
+            ff_printf(ff, "defer %s%s\n", w->name, immediate);
         return;
     }
 
@@ -1036,6 +1139,16 @@ void ff_w_see_impl(ff_t *ff)
     {
         const ff_word_t *parent =
             w->does ? see_word_for_pointer(ff, w->does) : NULL;
+        if (parent && see_definer_takes_cells(ff, parent, w))
+        {
+            /* The defining word again, with the cells for its `,`s:
+               the first `,` takes the top of the stack, so the cells
+               go on the stack last first. */
+            for (size_t i = n; i-- > 0; )
+                ff_printf(ff, "%" FF_PRIdCELL " ", cells[i]);
+            ff_printf(ff, "%s %s%s\n", parent->name, w->name, immediate);
+            return;
+        }
         if (parent)
             ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s — built by `does>` clause in `%s`\n"),
                                     FF_TR_RU("\\ %s — создано через `does>` в `%s`\n")),
@@ -1066,16 +1179,31 @@ void ff_w_see_impl(ff_t *ff)
         return;
     }
 
-    if (w->heap.size == 0)
+    /* After the data words: one `create` made with no cells has an empty
+       heap too, which ff_word_is_native() takes for a native's. */
+    if (ff_word_is_native(w))
     {
-        ff_printf(ff, ": %s ;%s\n", w->name,
-                  (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "");
+        ff_printf(ff, FF_TR(ff, FF_TR_EN("%s is a native word.\n"),
+                                FF_TR_RU("%s — нативное слово.\n")), w->name);
         return;
     }
 
-    /* Colon-def: walk the bytecode body. */
+    if (w->heap.size == 0)
+    {
+        see_printer_t pr = { .ff = ff, .indent = 0, .at_line_start = 1 };
+        see_text(&pr, ": %s", w->name);
+        see_comments(&pr, w, 0, 0, 1);
+        see_text(&pr, ";%s", (w->flags & FF_WORD_IMMEDIATE) ? " immediate" : "");
+        see_newline(&pr, 0);
+        return;
+    }
+
+    /* Colon-def: walk the bytecode body. A comment right after the name
+       — usually the stack effect — stays on the name's line. */
     see_printer_t pr = { .ff = ff, .indent = 0, .at_line_start = 1 };
     see_text(&pr, ": %s", w->name);
+    see_comments(&pr, w, 0, 0, 0);
+    pr.head_done = 1;
     see_newline(&pr, 1);
     see_decompile_body(ff, w, 0, w->heap.data, w->heap.size, &pr,
                        /*stop_on_exit=*/0);

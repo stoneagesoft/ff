@@ -826,6 +826,43 @@ re-splitting that text — including for arguments used inside an
 `if`/`do`/`begin`, where the decompiler searches down its frame stack
 past the control-flow frames to the enclosing scope.
 
+### Comments and `see`
+
+Comments written in a definition — `( … )` and `\ …` — are kept the
+same way, in a second side table on the word (`ff_comment`), so the
+bytecode is identical with comments or without: the peephole folds
+and the tail call still happen, and a comment costs nothing at run
+time. The tokenizer hands every comment it skips, as written, to
+`ff_tokenizer::comment`; outside a definition the engine drops it,
+inside one it keeps it before the code compiled next. `then` and
+`begin` compile no code, so the offset alone can't tell
+`negate ( c ) then` from `then ( c )`: each comment also records how
+many `then`s and `begin`s at that offset came before it
+(`ff::mark_count`), and `see` prints it among them in that order —
+after a `loop` closing there, whose code came earlier. A `(` comment
+that runs on past the end of one `ff_eval()` source goes on with the
+next, a newline between the pieces. The comment on the name's line
+stays there; a `\` comment ends its line, so what `see` prints
+compiles back to the same word. Comments count against `mem_limit`
+with the rest of the word and go with it on `forget`.
+
+### Data words and `see`
+
+A word whose body is data prints as the source that makes it as it is
+now, its contents too, so the text compiles back to the same word: one
+cell is `variable v` (and `42 v !` when it isn't zero); more are laid
+down with `,`, a run of zeros with `allot`, and many go eight to a line
+below `create`; an array is `20 array a` and its non-zero cells as `!`
+stores them; a `defer` is `defer d ' w is d`. A word built with
+`does>` is its defining word run again — `1 2 pair p` — when the part
+before `does>` is `create` and one `,` per cell, and the defining
+word's name still finds it; the cells go on the stack last first, as
+the first `,` takes the top. So the word keeps running the definer's
+`does>` code. A defining word that does more than that before `does>`
+can't be run back from the cells alone, and `see` describes its word
+instead. Cells that hold addresses — an xt, a string — print as the
+numbers they are.
+
 ### `...` escape hatches
 
 Two forms trade a check for flexibility. `( a -- ... )` names its inputs

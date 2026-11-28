@@ -180,6 +180,57 @@ const char *ff_word_sig_at(const ff_word_t *w, size_t off)
     return NULL;
 }
 
+/** @copydoc ff_word_add_comment */
+bool ff_word_add_comment(ff_word_t *w, size_t off, unsigned nth, const char *text,
+                         size_t len)
+{
+    char *copy = (char *)malloc(len + 1);
+    if (!copy)
+        return false;
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+
+    ff_comment_t *grown = (ff_comment_t *)realloc(
+        w->comments, (w->comments_len + 1) * sizeof(ff_comment_t));
+    if (!grown)
+    {
+        free(copy);
+        return false;
+    }
+    w->comments = grown;
+    w->comments[w->comments_len].offset = off;
+    w->comments[w->comments_len].nth    = nth;
+    w->comments[w->comments_len].text   = copy;
+    w->comments_len++;
+    return true;
+}
+
+/** @copydoc ff_word_extend_comment */
+bool ff_word_extend_comment(ff_word_t *w, const char *text, size_t len)
+{
+    if (w->comments_len == 0)
+        return false;
+    ff_comment_t *c = &w->comments[w->comments_len - 1];
+    size_t old = strlen(c->text);
+    char *grown = (char *)realloc(c->text, old + 1 + len + 1);
+    if (!grown)
+        return false;
+    grown[old] = '\n';
+    memcpy(grown + old + 1, text, len);
+    grown[old + 1 + len] = '\0';
+    c->text = grown;
+    return true;
+}
+
+/** @copydoc ff_word_comments_cost */
+size_t ff_word_comments_cost(const ff_word_t *w)
+{
+    size_t cost = 0;
+    for (size_t i = 0; i < w->comments_len; i++)
+        cost += sizeof(ff_comment_t) + strlen(w->comments[i].text) + 1;
+    return cost;
+}
+
 void ff_word_free(ff_word_t *w)
 {
     if (!w)
@@ -190,6 +241,11 @@ void ff_word_free(ff_word_t *w)
     free(w->sigs);
     w->sigs = NULL;
     w->sigs_len = 0;
+    for (size_t i = 0; i < w->comments_len; i++)
+        free(w->comments[i].text);
+    free(w->comments);
+    w->comments = NULL;
+    w->comments_len = 0;
     /* FF_WORD_STATIC words live in the dict's pre-allocated pool with
        their names pointing into string literals — neither the struct
        nor the name is freed here. */

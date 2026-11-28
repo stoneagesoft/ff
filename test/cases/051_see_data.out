@@ -1,0 +1,19 @@
+variable v
+variable v 42 v !
+create buf 3 , 4 , 5 ,
+create mixed 1 , 3 allot 5 , 0 ,
+create zeros 24 allot
+create big
+    1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 ,
+    9 , 10 , 11 ,
+create marker
+7 constant seven
+20 array arr 9 2 arr ! 8 5 arr !
+defer d
+defer d ' one is d
+1 2 pair p
+\ t — built by `does>` clause in `twice`
+t  \ parameter field: 3 3
+does>
+    @
+;

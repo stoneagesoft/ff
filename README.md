@@ -85,7 +85,10 @@ host-supplied native words.
   wrappers around `<string.h>`.
 - **Pretty decompiler.** `see name` recovers the source-level
   control flow (`if`/`else`/`then`, `begin`/`while`/`repeat`,
-  `do`/`loop`, …) and prints the body indented:
+  `do`/`loop`, …) and prints the body indented, with the comments
+  written in it where they were. A data word prints as the source that
+  makes it as it is now — `variable v 42 v !`, `create buf 3 , 4 , 5 ,`,
+  `defer d ' w is d` — so what `see` prints compiles back:
 
   ```
   : nested-if

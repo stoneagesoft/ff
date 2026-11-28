@@ -360,6 +360,7 @@ case FF_OP_THEN:
            op must not fold with whatever was the last op of the
            IF/ELSE clause. */
         ff_heap_inhibit_peephole(h);
+        ff_def_mark(ff);
     }
     _FF_NEXT();
 
@@ -374,6 +375,7 @@ case FF_OP_BEGIN:
         /* Position is the back-branch target; the next op mustn't
            fold with the previous one. */
         ff_heap_inhibit_peephole(h);
+        ff_def_mark(ff);
     }
     _FF_NEXT();
 

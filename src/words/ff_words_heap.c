@@ -51,9 +51,9 @@ const ff_word_def_t FF_HEAP_WORDS[] =
                "Прибавляет *n* к ячейке по адресу *addr*.")),
     _FF_W("allot", FF_OP_ALLOT, "( n -- )",
       FF_TR_EN("Allocate heap\n"
-               "Allocates *n* bytes of heap space."),
+               "Allocates *n* cells of heap space, zero-filled."),
       FF_TR_RU("Выделить в куче\n"
-               "Выделяет в куче *n* байт.")),
+               "Выделяет в куче *n* ячеек, заполненных нулями.")),
     _FF_W(",", FF_OP_COMMA, "( n -- )",
       FF_TR_EN("Store in heap\n"
                "Reserves one cell of heap space, initializing it to *n*."),

@@ -19,6 +19,8 @@
 static int ff_tok_get(const char *src, int *pos);
 static bool ff_tok_eof(const char *src, int pos);
 static bool ff_tok_skip_comment(const char *src, int *pos);
+static void ff_tok_report(const ff_tokenizer_t *t, const char *text, size_t len,
+                          bool more);
 
 
 /**
@@ -147,7 +149,10 @@ ff_token_t ff_tokenizer_next(ff_tokenizer_t *t, const char *src, int *pos)
         /* Handle pending block comment. */
         if ((t->state & FF_TOK_STATE_COMMENT))
         {
-            if (!ff_tok_skip_comment(src, pos))
+            int start = *pos;
+            bool closed = ff_tok_skip_comment(src, pos);
+            ff_tok_report(t, src + start, (size_t)(*pos - start), true);
+            if (!closed)
                 return FF_TOKEN_NULL;
             t->state &= ~FF_TOK_STATE_COMMENT;
         }
@@ -278,9 +283,17 @@ ff_token_t ff_tokenizer_next(ff_tokenizer_t *t, const char *src, int *pos)
         if (t->token_len == 1
                 && t->token[0] == '\\')
         {
+            int start = t->pos;
             if (c != '\n')
                 while (!ff_tok_eof(src, *pos) && src[*pos] != '\n')
                     (*pos)++;
+            /* The comment is the backslash and the rest of its line —
+               only the backslash when the newline ended the token —
+               without a CR a file's CR LF left before the newline. */
+            size_t len = c == '\n' ? 1 : (size_t)(*pos - start);
+            while (len > 1 && src[start + (int)len - 1] == '\r')
+                --len;
+            ff_tok_report(t, src + start, len, false);
             continue;
         }
 
@@ -291,9 +304,17 @@ ff_token_t ff_tokenizer_next(ff_tokenizer_t *t, const char *src, int *pos)
                 && t->token[0] == '('
                 && !(t->state & FF_TOK_STATE_SIG))
         {
-            if (!ff_tok_skip_comment(src, pos))
-                t->state |= FF_TOK_STATE_COMMENT;
-            continue;
+            int start = t->pos;
+            bool closed = ff_tok_skip_comment(src, pos);
+            ff_tok_report(t, src + start, (size_t)(*pos - start), false);
+            if (closed)
+                continue;
+            /* It ran to the end: no more tokens here, and the rest of the
+               comment comes with the next source — not as an empty piece
+               of this one, which the pending-comment check above would
+               report. */
+            t->state |= FF_TOK_STATE_COMMENT;
+            return FF_TOKEN_NULL;
         }
 
         /* Try to parse as number. Integers are base 10 unless prefixed
@@ -380,4 +401,20 @@ static bool ff_tok_skip_comment(const char *src, int *pos)
         if (c == ')')
             return true;
     return false;
+}
+
+/**
+ * Hand a skipped comment to the tokenizer's @ref ff_tokenizer::comment,
+ * if it has one.
+ *
+ * @param t    Tokenizer.
+ * @param text The comment as written.
+ * @param len  Its length in bytes.
+ * @param more True if it goes on with a `(` comment left open earlier.
+ */
+static void ff_tok_report(const ff_tokenizer_t *t, const char *text, size_t len,
+                          bool more)
+{
+    if (t->comment)
+        t->comment(t->comment_ctx, text, len, more);
 }

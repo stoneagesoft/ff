@@ -91,6 +91,21 @@ the project follows [Semantic Versioning](https://semver.org/).
   heap may not have in one piece; and under a `mem_limit` of 64 KiB the
   slab, cut down to the limit, took all of it, so the next definition
   failed with -8.
+- **`see` of a data word prints source that makes it as it is now,**
+  contents included, instead of a description: `variable v 42 v !`,
+  `create buf 3 , 4 , 5 ,` (a run of zeros as `allot`), `20 array a`
+  with its non-zero cells, `defer d ' w is d`, and for a word built
+  with `does>` its defining word run again with its cells when the part
+  before `does>` is `create` and a `,` per cell (test case
+  `051_see_data`, `test_see_round_trip`). A `create` word with no cells
+  is no longer reported as a native word.
+- **Comments kept with definitions:** `( … )` and `\ …` written in a
+  definition are kept with the word, and `see` prints them where they
+  were — the stack comment on the name's line, others around `then`
+  and `begin` on the side they were written — so its output compiles
+  back to the same word. They live in a side table, so the bytecode is
+  the same as without them; they count against `mem_limit` and go on
+  `forget` (test case `050_see_comments`, `test_comments`).
 - **Dictionary introspection** for hosts that list or save what is
   defined: `ff_word_count()` and `ff_word_at()` describe each word —
   its name, flags and data cells — the host's words and Forth code's in
@@ -109,6 +124,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`allot`'s manual** said bytes; `allot` allocates cells, zero-filled.
 - **Tables out of memory:** `.s`, `man`, `dump-word` and `dump` raise
   -59 when libfort can't get memory for their table, instead of
   writing through NULL; ff counts a cell's width itself, since

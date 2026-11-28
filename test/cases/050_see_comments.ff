@@ -1,0 +1,29 @@
+\ ff-test: lines
+\ Comments written in a definition are kept with the word, and `see`
+\ prints them where they were.
+\
+\ The stack comment stays on the name's line. A comment goes before the
+\ code compiled after it; `then` and `begin` compile none, so a comment
+\ next to one lands on the side it was written. A `\` comment ends its
+\ line, and a `(` comment over two lines keeps both. Comments outside a
+\ definition are not kept, and the bytecode is the same either way: the
+\ tail call after `sq` still folds.
+
+: sq ( n -- n*n ) dup * ;
+see sq
+: abs1 ( n -- u ) dup 0< if negate ( make it positive ) then ( done ) ;
+see abs1
+: cnt ( n -- ) 0 do i . ( each ) loop ( after the loop ) cr ;
+see cnt
+: wait ( n -- ) ( before begin ) begin ( each time ) 1- dup 0= until drop ;
+see wait
+: two \ a line comment after the name
+  1 ( a comment that
+      goes on ) 2 + \ add two
+;
+see two
+: tail ( n -- n*n ) sq ( a tail call ) ;
+see tail
+( not kept ) : empty ( nothing ) ;
+see empty
+3 tail . cr

@@ -1,9 +1,9 @@
 dup — нативное слово.
-create buf  ( зарезервировано ячеек: 8 )
+create buf 8 allot
 defer hook
-defer hook  ( сейчас: ' dup is hook )
+defer hook ' dup is hook
 \ five — создано через `does>` в `maker`
-five  \ поле параметров: 5
+five  \ поле параметров: 5 5
 does>
     @
 ;

@@ -171,6 +171,10 @@ struct ff
     int         def_depth;              /**< ff::eval_depth when @ref compiling was started. */
     ff_cf_t     cf[FF_CF_DEPTH];        /**< Open control structures of @ref compiling. */
     int         n_cf;                   /**< Depth of @ref cf. */
+    size_t      mark_pos;               /**< Offset of the last `then` or `begin` of @ref compiling. */
+    unsigned    mark_count;             /**< How many `then`s and `begin`s at @ref mark_pos — they
+                                             compile no code, so a comment's offset alone can't
+                                             place it among them (ff_comment::nth). */
 
     /* Watchdog state. `abort_requested` is set asynchronously (by
        ff_request_abort, possibly from a signal handler or another
@@ -313,6 +317,9 @@ FF_COLD ff_error_t ff_fail_token_long(ff_t *ff);
 FF_COLD ff_error_t ff_fail_bad_escape(ff_t *ff);
 /** @brief Raise "unterminated string literal". */
 FF_COLD ff_error_t ff_fail_open_string(ff_t *ff);
+/** @brief Note a `then` or `begin` of the definition being compiled, for
+ *         placing comments around it (ff::mark_count). */
+void ff_def_mark(ff_t *ff);
 /** @brief Raise -59 "out of memory": the host allocator refused @p size
  *         bytes, or, with @p size 0, an amount not known (a table libfort
  *         could not build). */

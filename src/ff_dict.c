@@ -807,7 +807,7 @@ void ff_dict_truncate(ff_dict_t *d, size_t index)
         ff_word_t *w = d->words[d->count - 1];
         ff_dict_addr_remove(d, w, d->count);
         --d->count;
-        ff_mem_release(&d->mem, ff_dict_word_cost(w->name));
+        ff_mem_release(&d->mem, ff_dict_word_cost(w->name) + ff_word_comments_cost(w));
         ff_word_free(w);
     }
     ff_dict_buckets_rebuild(d);
@@ -828,7 +828,7 @@ bool ff_dict_remove(ff_dict_t *d, ff_word_t *w)
         ff_dict_addr_remove(d, w, d->count);
         d->count--;
         ff_dict_bucket_unlink(d, w);
-        ff_mem_release(&d->mem, ff_dict_word_cost(w->name));
+        ff_mem_release(&d->mem, ff_dict_word_cost(w->name) + ff_word_comments_cost(w));
         ff_word_free(w);
         ff_dict_unhook(d);
         ff_dict_reclaim(d);

@@ -1042,6 +1042,100 @@ static void test_word_info(void)
     ff_free(ff);
 }
 
+/* Comments kept with a definition (ff_comment): the bytecode is the
+   same as without them; the text `see` prints compiles back to a word
+   `see` prints the same way; and they count against the memory limit —
+   a two-line one too — `forget` gives it back, and outside a definition
+   nothing is kept. */
+static void test_comments(void)
+{
+    ff_platform_t p = { .vprintf = capture_vprintf, .mem_limit = 100000 };
+    ff_t *ff = ff_new(&p);
+    reset_output();
+
+    CHECK(ff_eval(ff, ": plain dup * ;  : noted ( n -- n*n ) dup ( twice ) * \\ squared\n ;")
+          == FF_OK);
+    const ff_word_t *plain = ff_find(ff, "plain");
+    const ff_word_t *noted = ff_find(ff, "noted");
+    CHECK(plain && noted && plain->comments_len == 0 && noted->comments_len == 3);
+    CHECK(plain->heap.size == noted->heap.size
+          && memcmp(plain->heap.data, noted->heap.data,
+                    plain->heap.size * sizeof(ff_int_t)) == 0);
+
+    reset_output();
+    CHECK(ff_eval(ff, "see noted") == FF_OK);
+    char first[512];
+    snprintf(first, sizeof(first), "%s", g_out);
+    CHECK(strstr(first, ": noted ( n -- n*n )\n") != NULL);
+    CHECK(strstr(first, "( twice )") != NULL && strstr(first, "\\ squared\n") != NULL);
+    CHECK(ff_eval(ff, first) == FF_OK);
+    reset_output();
+    CHECK(ff_eval(ff, "see noted") == FF_OK);
+    CHECK(strcmp(first, g_out) == 0);
+
+    const size_t u0 = ff_unused(ff);
+    CHECK(ff_eval(ff, "( outside a definition ) \\ nor this") == FF_OK);
+    CHECK(ff_unused(ff) == u0);
+    CHECK(ff_eval(ff, ": w1 ;") == FF_OK);
+    const size_t u1 = ff_unused(ff);
+    const char *note = "( a comment that holds memory of its own )";
+    char src[128];
+    snprintf(src, sizeof(src), ": w2 %s ;", note);
+    CHECK(ff_eval(ff, src) == FF_OK);
+    const size_t u2 = ff_unused(ff);
+    CHECK(u1 - u2 == (u0 - u1) + sizeof(ff_comment_t) + strlen(note) + 1);
+    CHECK(ff_eval(ff, ": w3 ( a comment") == FF_OK);
+    CHECK(ff_eval(ff, "  over two lines ) ;") == FF_OK);
+    CHECK(ff_eval(ff, "forget w1") == FF_OK);
+    CHECK(ff_unused(ff) == u0);
+    ff_free(ff);
+}
+
+/* What `see` prints compiles back to the same word: for every kind of
+   word Forth code makes, the text evaluated again makes a word of the
+   same kind with the same data, and `see` prints it the same way. */
+static void test_see_round_trip(void)
+{
+    static const char *const NAMES[] =
+    {
+        "v", "buf", "mixed", "big", "marker", "seven", "arr", "d", "p", "sq",
+    };
+    const ff_word_flags_t KINDS = FF_WORD_COLON | FF_WORD_CREATE | FF_WORD_CONSTANT
+                                  | FF_WORD_ARRAY | FF_WORD_DEFER | FF_WORD_DOES;
+
+    ff_t *ff = new_engine(1000000);
+    CHECK(ff_eval(ff, "variable v  42 v !  create buf 3 , 4 , 5 ,  create mixed 1 , 0 , 0 , 5 ,  "
+                      "create big 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9 , 10 ,  create marker  "
+                      "7 constant seven  20 array arr  9 2 arr !  : one 1 ;  defer d  ' one is d  "
+                      ": pair create , , does> @ ;  1 2 pair p  "
+                      ": sq ( n -- n*n ) dup ( twice ) * \\ squared\n ;") == FF_OK);
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); ++i)
+    {
+        char command[32];
+        char first[1024];
+        snprintf(command, sizeof(command), "see %s", NAMES[i]);
+        reset_output();
+        CHECK(ff_eval(ff, command) == FF_OK);
+        snprintf(first, sizeof(first), "%s", g_out);
+
+        ff_word_info_t before;
+        ff_word_info_t after;
+        const size_t at = find_word_info(ff, NAMES[i], 0, &before);
+        CHECK(at != SIZE_MAX && (before.flags & KINDS));
+        CHECK(ff_eval(ff, first) == FF_OK);
+        CHECK(find_word_info(ff, NAMES[i], at + 1, &after) != SIZE_MAX);
+        CHECK((after.flags & (KINDS | FF_WORD_IMMEDIATE))
+              == (before.flags & (KINDS | FF_WORD_IMMEDIATE)));
+        CHECK(after.data_size == before.data_size);
+        CHECK(after.data_size == 0 || memcmp(after.data, before.data, after.data_size) == 0);
+
+        reset_output();
+        CHECK(ff_eval(ff, command) == FF_OK);
+        CHECK(strcmp(first, g_out) == 0);
+    }
+    ff_free(ff);
+}
+
 #if FF_WITH_SYSTEM && FF_WITH_FILES
 static int  g_commands;
 static char g_last_command[64];
@@ -1379,6 +1473,8 @@ int main(void)
     test_unused();
     test_table_oom();
     test_word_info();
+    test_comments();
+    test_see_round_trip();
 #if FF_WITH_SYSTEM && FF_WITH_FILES
     test_sandbox();
 #endif

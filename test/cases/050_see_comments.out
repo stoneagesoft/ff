@@ -1,0 +1,31 @@
+: sq ( n -- n*n )
+    dup *
+;
+: abs1 ( n -- u )
+    dup 0< if
+        negate ( make it positive )
+    then
+    ( done )
+;
+: cnt ( n -- )
+    0 do
+        i . ( each )
+    loop
+    ( after the loop ) cr
+;
+: wait ( n -- ) ( before begin )
+    begin
+        ( each time ) 1- dup 0=
+    until
+    drop
+;
+: two \ a line comment after the name
+    1 ( a comment that
+      goes on ) 2+ \ add two
+;
+: tail ( n -- n*n )
+    sq ( a tail call )
+;
+: empty ( nothing )
+;
+9

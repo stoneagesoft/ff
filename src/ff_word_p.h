@@ -106,6 +106,37 @@ void ff_word_init_static(ff_word_t *w, const char *name, ff_word_fn code,
                          ff_opcode_t opcode, const char *manual);
 
 /**
+ * Keep a comment written in the definition @p w, for `see`.
+ *
+ * @param w    Word being compiled.
+ * @param off  Bytecode offset of the code that will follow it.
+ * @param nth  How many `then`s and `begin`s at @p off came before it.
+ * @param text The comment as written.
+ * @param len  Its length in bytes.
+ * @return false if memory ran out (nothing kept).
+ */
+bool ff_word_add_comment(ff_word_t *w, size_t off, unsigned nth, const char *text,
+                         size_t len);
+
+/**
+ * Go on with the last comment of @p w — a `(` comment that ran past
+ * the end of the source it began in: a newline, then @p text.
+ *
+ * @param w    Word being compiled.
+ * @param text The next piece of the comment as written.
+ * @param len  Its length in bytes.
+ * @return false if memory ran out, or @p w has no comment yet.
+ */
+bool ff_word_extend_comment(ff_word_t *w, const char *text, size_t len);
+
+/**
+ * @param w Word.
+ * @return Bytes its comments hold, as charged to the memory account
+ *         when they were kept.
+ */
+size_t ff_word_comments_cost(const ff_word_t *w);
+
+/**
  * Record the source text of a scope signature against the bytecode
  * offset of its FF_OP_SCOPE_ENTER.
  *
@@ -173,6 +204,24 @@ ff_word_fn ff_word_native_fn(const ff_word_t *w);
 
 
 /**
+ * @struct ff_comment
+ * @brief A comment written inside a definition, kept for `see`.
+ *
+ * Held in a side table on the word, as its scope signatures are, so
+ * the bytecode is the same with comments or without: the peephole
+ * folds and the tail call still happen, and the comment costs nothing
+ * at run time. A comment belongs before the code compiled after it,
+ * at @ref offset; `then` and `begin` compile no code, so @ref nth says
+ * where among those at the same offset it goes.
+ */
+typedef struct ff_comment
+{
+    size_t   offset;  /**< Bytecode offset of the code that follows the comment. */
+    unsigned nth;     /**< How many `then`s and `begin`s at @ref offset come before it. */
+    char    *text;    /**< Owned. As written: `( … )`, or `\ …` to the end of its line. */
+} ff_comment_t;
+
+/**
  * @struct ff_word
  * @brief One dictionary entry.
  *
@@ -194,6 +243,8 @@ struct ff_word
     ff_heap_t heap;             /**< Compiled bytecode (colon-defs) or data (create & co.). */
     ff_sig_t *sigs;             /**< Scope signatures by bytecode offset, for `see`; NULL if none. */
     size_t sigs_len;            /**< Count of @ref sigs. */
+    ff_comment_t *comments;     /**< Comments written in the definition, for `see`; NULL if none. */
+    size_t comments_len;        /**< Count of @ref comments. */
     const char *manual;         /**< Markdown manual entry, every language in one string (read
                                      with ff_tr_copy()); may be NULL. */
     struct ff_word *next_bucket;/**< Singly-linked dict hash chain (newest-first). */

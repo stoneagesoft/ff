@@ -1,0 +1,40 @@
+\ ff-test: lines
+\ `see` prints a data word as the source that makes it as it is now, its
+\ contents too, so the text compiles back to the same word.
+\
+\ One cell is a `variable`; more are laid down with `,`, a run of zeros
+\ with `allot`, and many go a line at a time below `create`. An array
+\ gets the cells that aren't zero, as `!` stores them; a `defer` the word
+\ it calls. A word built with `does>` is its defining word run again —
+\ with its cells, the last on the stack first — when the part before
+\ `does>` is `create` and a `,` per cell; else `see` describes it.
+
+variable v
+see v
+42 v !
+see v
+create buf 3 , 4 , 5 ,
+see buf
+create mixed 1 , 0 , 0 , 0 , 5 , 0 ,
+see mixed
+create zeros 24 allot
+see zeros
+create big 1 , 2 , 3 , 4 , 5 , 6 , 7 , 8 , 9 , 10 , 11 ,
+see big
+create marker
+see marker
+7 constant seven
+see seven
+20 array arr  9 2 arr !  8 5 arr !
+see arr
+: one 1 ;
+defer d
+see d
+' one is d
+see d
+: pair create , , does> @ ;
+1 2 pair p
+see p
+: twice create dup , , does> @ ;
+3 twice t
+see t

@@ -62,6 +62,7 @@
 
 static void ff_csig_clear(ff_t *ff);
 static bool ff_idle(const ff_t *ff);
+static void ff_note_comment(void *ctx, const char *text, size_t len, bool more);
 static char *ff_pad_intern(ff_t *ff, const char *s, size_t len);
 static void ff_pad_release(ff_t *ff);
 static bool ff_mem_check(ff_t *ff);
@@ -103,6 +104,8 @@ ff_t *ff_new(const ff_platform_t *p)
     ff_stack_init(&ff->r_stack);
     ff_bt_stack_init(&ff->bt_stack);
     ff_tokenizer_init(&ff->tokenizer);
+    ff->tokenizer.comment = ff_note_comment;
+    ff->tokenizer.comment_ctx = ff;
 
     return ff;
 }
@@ -1252,8 +1255,60 @@ static bool ff_def_begin(ff_t *ff)
     ff->compiling = w;
     ff->def_depth = ff->eval_depth;
     ff->n_cf = 0;
+    ff->mark_count = 0;
     ff->state |= FF_STATE_COMPILING;
     return true;
+}
+
+/** @copydoc ff_def_mark */
+void ff_def_mark(ff_t *ff)
+{
+    size_t pos = ff->compiling->heap.size;
+    if (ff->mark_count && ff->mark_pos == pos)
+        ++ff->mark_count;
+    else
+    {
+        ff->mark_pos = pos;
+        ff->mark_count = 1;
+    }
+}
+
+/**
+ * The tokenizer's @ref ff_tokenizer::comment: inside a definition, keep
+ * the comment with the word for `see`, before the code compiled next —
+ * after the `then`s and `begin`s already at that offset. Outside one,
+ * comments are only skipped. The comment counts against the memory
+ * limit like the rest of the word; refused, it is recorded as any
+ * allocation is, and the definition fails at the next check.
+ *
+ * @param ctx  Engine.
+ * @param text The comment as written.
+ * @param len  Its length in bytes.
+ * @param more True if it goes on with the last comment.
+ */
+static void ff_note_comment(void *ctx, const char *text, size_t len, bool more)
+{
+    ff_t *ff = (ff_t *)ctx;
+    ff_word_t *w = ff->compiling;
+    if (!w)
+        return;
+
+    ff_mem_t *m = &ff->dict.mem;
+    size_t cost = more ? len + 1 : sizeof(ff_comment_t) + len + 1;
+    if (!ff_mem_fits(m, cost))
+    {
+        ff_mem_refuse(m, cost, false);
+        return;
+    }
+    size_t off = w->heap.size;
+    unsigned nth = ff->mark_pos == off ? ff->mark_count : 0;
+    if (!(more ? ff_word_extend_comment(w, text, len)
+               : ff_word_add_comment(w, off, nth, text, len)))
+    {
+        ff_mem_refuse(m, cost, true);
+        return;
+    }
+    ff_mem_charge(m, cost);
 }
 
 /**
