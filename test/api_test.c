@@ -809,7 +809,8 @@ static void test_memory_limit(void)
     ff_t *ff = ff_new(&p);
     size_t base = ff->dict.mem.used;
 
-    CHECK(ff_eval(ff, "create x 20000 allot") == FF_ERR_HEAP_OVER);
+    /* 30000 cells are over the limit with cells of 4 bytes too. */
+    CHECK(ff_eval(ff, "create x 30000 allot") == FF_ERR_HEAP_OVER);
     CHECK(ff->dict.mem.used <= 100000);
     CHECK(ff_eval(ff, "-1 array a") == FF_ERR_MALFORMED);
     CHECK(ff_eval(ff, "clear forget x") == FF_OK);

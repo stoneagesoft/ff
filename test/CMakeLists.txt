@@ -78,6 +78,12 @@ foreach(case_file ${TEST_CASES})
     string(REGEX REPLACE "\\.ff$" "" case_name "${case_file}")
     set(in  "${CMAKE_CURRENT_SOURCE_DIR}/cases/${case_name}.ff")
     set(out "${CMAKE_CURRENT_SOURCE_DIR}/cases/${case_name}.out")
+    # Where 32-bit cells give other results — the limits of a cell, the
+    # range and precision of a single-precision real — a case keeps them
+    # in <case>.out32, which an FF_32BIT build checks instead.
+    if(FF_32BIT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cases/${case_name}.out32")
+        set(out "${CMAKE_CURRENT_SOURCE_DIR}/cases/${case_name}.out32")
+    endif()
     # Cases tagged "memsafe" exercise out-of-range pointers and would
     # segfault the driver under the default build. Skip them unless
     # FF_SAFE_MEM is on.

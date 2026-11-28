@@ -283,6 +283,21 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+With 32-bit cells, as built for a 32-bit target, the suite runs on a
+64-bit PC with `-m32` (`gcc-multilib`; the C++ header test also needs
+`g++-multilib` — without it, leave out the C++ flag, build
+`ff_api_test` and `ff_test_driver`, and run `ctest -E '^cxx$'`):
+
+```sh
+cmake -B build32 -DFF_BUILD_TESTS=ON -DFF_32BIT=ON -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32
+cmake --build build32 -j
+ctest --test-dir build32 --output-on-failure
+```
+
+A case whose results differ with 32-bit cells — the limits of a cell,
+the range and precision of a single-precision real — keeps them in
+`<case>.out32` beside its `.out`.
+
 
 ## Installing
 

@@ -1,7 +1,9 @@
 \ ff-test: lines
 \ Hex literals and string escapes.
 \
-\ A hex literal is a cell bit pattern: all-ones is -1. Out of range, it
+\ A hex literal is a cell bit pattern: all-ones is -1 — sixteen hex
+\ digits for a 64-bit cell, eight for a 32-bit one, whose results this
+\ case keeps in 026_lexer_edges.out32 (FF_32BIT). Out of range, it
 \ used to be retried as a real - strtod reads hex floats - and pushed a
 \ double. A malformed \x / \u / \U escape is now an error rather than a
 \ silent substitute character, and it no longer consumes the character
@@ -10,6 +12,9 @@
 0xFFFFFFFFFFFFFFFF . cr
 0x7FFFFFFFFFFFFFFF . cr
 0x8000000000000000 . cr
+0xFFFFFFFF . cr
+0x7FFFFFFF . cr
+0x80000000 . cr
 -0x8000000000000000 . cr
 0x1FFFFFFFFFFFFFFFF
 -0x8000000000000001

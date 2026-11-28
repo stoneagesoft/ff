@@ -124,6 +124,14 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`see` of a single-precision real** (`FF_32BIT`) prints its shortest
+  form — `-0.00225`, not `-0.00224999990314245`: the digits are counted
+  up until the text reads back as the same value, where 15 and then 17
+  were tried, as a double needs.
+- **The test suite runs with 32-bit cells** (`FF_32BIT`, `-m32`): the
+  cases and API tests that took 64-bit cells for granted no longer do,
+  and a case whose results differ keeps them in `<case>.out32`
+  (`026_lexer_edges`, `043_reals`).
 - **`allot`'s manual** said bytes; `allot` allocates cells, zero-filled.
 - **Tables out of memory:** `.s`, `man`, `dump-word` and `dump` raise
   -59 when libfort can't get memory for their table, instead of

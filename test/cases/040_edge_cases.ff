@@ -30,12 +30,13 @@ cr
 41 parse group) type cr
 
 \ `fix` of a real whose integer part doesn't fit a cell, or of NaN, was
-\ undefined behaviour in C.
+\ undefined behaviour in C. 1e30 fits no cell and is a real of single
+\ precision too; squared four times it is infinity in either.
 -2.5 fix p 2e9 fix p cr
-1e300 fix
--1e300 fix
-1e300 1e300 f* fix
-1e300 1e300 f* dup f- fix
+1e30 fix
+-1e30 fix
+1e30 dup f* dup f* dup f* dup f* fix
+1e30 dup f* dup f* dup f* dup f* dup f- fix
 clear
 
 \ `@`, `!`, `+!` and `?` used whatever address they got as a cell

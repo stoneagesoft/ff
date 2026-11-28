@@ -713,15 +713,24 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
 
             case FF_OP_FLIT:
             {
-                /* Shortest form that reads back as the same value, and
-                   always marked as a real: `%g` turned 1.0 into `1`,
-                   which re-enters as an integer literal. */
+                /* Shortest form that reads back as the same value — the
+                   digits counted up until it does, since a real of
+                   single precision (FF_32BIT) needs fewer than a double,
+                   whose 15 and 17 digits printed it as -0.00224999990314245
+                   rather than -0.00225 — and always marked as a real:
+                   `%g` turned 1.0 into `1`, which re-enters as an integer
+                   literal. */
                 ff_real_t r, back;
                 memcpy(&r, &cells[pos + 1], sizeof(r));
                 char num[40];
-                ff_real_format(num, sizeof(num), "%.15g", (double)r);
-                if (!ff_real_parse(num, &back) || back != r)
-                    ff_real_format(num, sizeof(num), "%.17g", (double)r);
+                for (int digits = 1; digits <= 17; ++digits)
+                {
+                    char fmt[8];
+                    snprintf(fmt, sizeof(fmt), "%%.%dg", digits);
+                    ff_real_format(num, sizeof(num), fmt, (double)r);
+                    if (ff_real_parse(num, &back) && back == r)
+                        break;
+                }
                 if (!strpbrk(num, ".eEn"))
                     strcat(num, ".0");
                 see_text(pr, "%s", num);

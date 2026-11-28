@@ -4,7 +4,8 @@
 \
 \ A value too small to be represented normally was rejected, because
 \ strtod() reports underflow the way it reports overflow; and `-inf` and
-\ `-nan` read as reals where `inf` and `nan` didn't.
+\ `-nan` read as reals where `inf` and `nan` didn't. In single precision
+\ (FF_32BIT) 1e-310 underflows to 0: 043_reals.out32.
 
 : p 32 emit f. ;
 1.5 p  -2.25e-1 p  1. p  -.5 p  2E3 p cr
@@ -19,5 +20,5 @@ nan
 clear
 
 \ `see` prints a real so that it reads back as the same value.
-: r 0.1 -2.5e-7 1e300 ;
+: r 0.1 -2.5e-7 1e30 ;
 see r
