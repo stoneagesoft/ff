@@ -479,6 +479,49 @@ const ff_word_t *ff_nth_word(const struct ff *ff, ff_int_t n);
 bool ff_write_dictionary(struct ff *ff);
 
 /**
+ * Write the source of the word @p w — what `see` prints — with
+ * ff_printf(): the work of ff_word_source().
+ *
+ * @param ff Engine instance.
+ * @param w  A word Forth code defined.
+ * @return false, with "out of memory" raised, if memory to work in ran
+ *         out.
+ */
+bool ff_write_word(struct ff *ff, const ff_word_t *w);
+
+/**
+ * @brief Where the parts of the source a rebuild compiles begin
+ *        (ff_write_rebuild()): the text written, from the start, is the
+ *        word replaced, the words after it, the stores into cells, and
+ *        the stores into the replaced word's own cells.
+ */
+typedef struct ff_rebuild_text
+{
+    size_t words;   /**< Where the words after the one replaced begin. */
+    size_t restore; /**< Where the stores into the replaced word's own cells begin. */
+    size_t later;   /**< How many words come after the one replaced. */
+    size_t losses;  /**< What the words after it, or the cells of the words before
+                         that refer to them, can't give back — each warned about. */
+} ff_rebuild_text_t;
+
+/**
+ * Write, with ff_printf(), the source that makes the word at index @p at
+ * of ff_dict::words and every word after it again in the same places:
+ * the work of ff_rebuild(). The words before it stay, and the text
+ * refers to them by name or by `nth-word` number; their cells that
+ * refer to the words made again are stored at the end. With the new
+ * text of the word compiled in its place, the text from
+ * ff_rebuild_text::words to ff_rebuild_text::restore makes the rest
+ * again; the whole text makes them all again as they were.
+ *
+ * @param ff    Engine instance; ff::out_text must collect the text.
+ * @param at    Index of the word replaced; a word Forth code defined.
+ * @param parts Where the parts begin, and what can't be given back.
+ * @return false, with "out of memory" raised, if memory ran out.
+ */
+bool ff_write_rebuild(struct ff *ff, size_t at, ff_rebuild_text_t *parts);
+
+/**
  * Implementation of `lang@` — push a copy of the engine's language code.
  * @param ff Engine instance, its stack in memory.
  */

@@ -909,6 +909,41 @@ code that isn't a definer's first, a built-in a newer word hides — is
 an `FF_ERR_UNSUPPORTED` warning and a comment in the file. A number
 that happens to equal a word's address is taken for that word.
 
+### Rebuilding a word
+
+`ff_rebuild()` replaces a word with a new text and compiles every word
+defined after it again, as Forth's own redefinition doesn't: a word
+compiled earlier keeps calling the old version. The writer of
+`ff_save()` does the work (`ff_write_rebuild`), with the source context
+told that the words before the replaced one stay: a name can find them,
+`nth-word` numbers them from the start of the dictionary
+(`see_src_t::base`), and their cells that refer to the words made again
+— a deferred word set to one of them, a variable holding an xt — are
+stored again at the end (`see_patch_earlier`), as `forget` leaves the
+first without an action and the second with a dangling address. The
+text it writes is the replaced word, the words after it, those stores,
+and last the stores into the replaced word's own cells.
+
+The rebuild writes that text before anything changes, then compiles
+the new text after every word: an error there, or the text defining no
+word, changes nothing, and a text defining other names adds them as new
+words. Otherwise the replaced word and everything after it go (the
+trial word with them), the new text is compiled in the word's place
+and the rest of the written text after it. If either fails — the new
+text uses a word defined after it, a word after it no longer compiles —
+the words go again and the whole written text makes them as they were;
+the error reported is still the one that stopped the rebuild. Nothing
+stops that last part half-way, which would lose the rest of the words:
+an abort waits while `ff::restoring` is set (the watchdog tick checks
+it), and an exception that a nested boundary can't stop — an abort or
+`quit`, when a native word asked for the rebuild — is held back and goes
+on unwinding after. Such an exception from the new text itself stops the
+rebuild before anything changes. What the words after it can't keep is
+counted (`see_src_t::losses`) and warned about, and unless the caller
+allows it the rebuild stops before it changes anything. "Isn't unique"
+warnings are quiet meanwhile (`ff::quiet_redefinitions`): the words take
+their own names again.
+
 ### `...` escape hatches
 
 Two forms trade a check for flexibility. `( a -- ... )` names its inputs

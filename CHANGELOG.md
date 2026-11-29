@@ -115,6 +115,24 @@ the project follows [Semantic Versioning](https://semver.org/).
   `FF_WORD_DOES` and `FF_WORD_SHADOWED`
   are for word info only, worked out when a word is described, and
   reading a word doesn't mark it used (`test_word_info`).
+- **`ff_rebuild()` replaces a word and compiles the words after it
+  again,** so they use the new version: a word that calls it, a
+  deferred word set to it, a variable holding its xt — words defined
+  before it included, whose cells referring to the words made again are
+  stored again. The words after it are made from their source as
+  `ff_save()` writes it. The new text is compiled after every word
+  first, and an error there changes nothing; a text defining another
+  name adds a new word instead. If the text fails in the word's place
+  (it uses a word defined after it), or a word after it no longer
+  compiles, every word is made again as it was and the error reported;
+  nothing interrupts that, an abort waiting until the words are back.
+  What a word after it can't keep (`does>` code that isn't a definer's
+  first, a hidden built-in, an address in the code of a word made
+  again) is warned about, and the rebuild stops unless allowed
+  (`test_rebuild`).
+- `ff_word_source()` gives a word's text as `see` prints it, for a host
+  that shows it in an editor, and `ff_parse_name()` reads the name after
+  a native word, as `'` and `forget` do (`test_word_source`).
 - **`ff_save()` saves the dictionary as source,** the counterpart of
   `ff_load()`: every word Forth code defined, oldest first, as source
   that makes it again as it is — colon definitions as `see` prints them,

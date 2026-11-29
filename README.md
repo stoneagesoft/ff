@@ -195,6 +195,17 @@ word is the defining word run again, or `create`, its cells and
 `does-from` the defining word. What can't be written back is in the
 comment on `ff_save()` in `ff.h`.
 
+An editor gets a word's text with `ff_word_source()` and puts the edited
+text back with `ff_rebuild()`, which also compiles every word defined
+after it again, so they use the new version:
+
+```c
+const char *text = ff_word_source(ff, ff_find(ff, "sq"));  /* what `see sq` prints */
+ff_rebuild_info_t info;
+if (ff_rebuild(ff, ff_find(ff, "sq"), ": sq dup + ;", false, &info) != FF_OK)
+    puts(ff_strerror(ff));   /* nothing changed */
+```
+
 
 ## Stack scopes
 

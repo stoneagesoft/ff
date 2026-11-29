@@ -1403,6 +1403,248 @@ static void test_save(void)
     remove("api_save3.ff");
 }
 
+/* Warnings an engine gave, by kind, for test_rebuild(). */
+static int g_warn_unsupported;
+static int g_warn_non_unique;
+
+static int count_warnings(void *ctx, ff_error_t e, const char *fmt, va_list args)
+{
+    (void)ctx;
+    (void)fmt;
+    (void)args;
+    if (FF_ERR_SEV(e) == FF_SEV_WARNING && FF_ERR_CODE(e) == FF_ERR_UNSUPPORTED)
+        ++g_warn_unsupported;
+    if (FF_ERR_SEV(e) == FF_SEV_WARNING && FF_ERR_CODE(e) == FF_ERR_NON_UNIQUE)
+        ++g_warn_non_unique;
+    return 0;
+}
+
+static ff_t *new_rebuild_engine(void)
+{
+    ff_platform_t p = { .vprintf = capture_vprintf, .vtracef = count_warnings };
+    reset_output();
+    g_warn_unsupported = g_warn_non_unique = 0;
+    return ff_new(&p);
+}
+
+/* Run @p source and check what it printed. */
+static void expect_output(ff_t *ff, const char *source, const char *expected, int line)
+{
+    reset_output();
+    const ff_error_t ec = ff_eval(ff, source);
+    if (ec != FF_OK || strcmp(g_out, expected) != 0)
+    {
+        fprintf(stderr, "%s:%d: '%s' gave %d '%s', not '%s'\n", __FILE__, line, source, (int)ec,
+                g_out, expected);
+        ++g_failures;
+    }
+}
+
+static ff_error_t rebuild(ff_t *ff, const char *name, const char *source, bool allow,
+                          ff_rebuild_info_t *info)
+{
+    return ff_rebuild(ff, ff_find(ff, name), source, allow, info);
+}
+
+/* Rebuilds the word `target` while a word after it runs. */
+static void nat_rebuild_target(ff_t *ff)
+{
+    ff_rebuild_info_t info;
+    const ff_error_t ec = ff_rebuild(ff, ff_find(ff, "target"), ": target 2 ;", false, &info);
+    ff_push_int(ff, (int64_t)ec);
+}
+
+/* Rebuilds the word `a` with g_rebuild_text and leaves the error code. */
+static const char *g_rebuild_text;
+
+static void nat_rebuild_a(ff_t *ff)
+{
+    ff_rebuild_info_t info;
+    ff_push_int(ff, (int64_t)ff_rebuild(ff, ff_find(ff, "a"), g_rebuild_text, false, &info));
+}
+
+/* Asks to abort at every call, both ways — the answer and a request to
+   the engine, its context — and counts the calls. */
+static int g_abort_calls;
+
+static ff_watchdog_action_t aborting_watchdog(void *ctx, uint64_t opcodes_run)
+{
+    (void)opcodes_run;
+    ff_request_abort((ff_t *)ctx);
+    ++g_abort_calls;
+    return FF_WD_ABORT;
+}
+
+/* Reads the name after it and leaves its length. */
+static void nat_name_length(ff_t *ff)
+{
+    const char *name = ff_parse_name(ff, "name-length");
+    if (name)
+        ff_push_int(ff, (int64_t)strlen(name));
+}
+
+/* ff_word_source() gives a word's text as `see` prints it, and none for
+   a built-in; ff_parse_name() reads the name after a native word. */
+static void test_word_source(void)
+{
+    static const ff_native_word_t WORDS[] =
+    {
+        FF_NATIVE("name-length", nat_name_length, NULL),
+        FF_NATIVE_END,
+    };
+    ff_t *ff = new_rebuild_engine();
+    CHECK(ff_register(ff, WORDS) == FF_OK);
+    CHECK(ff_eval(ff, ": sq ( n -- n*n ) dup * ;  variable v  42 v !") == FF_OK);
+    reset_output();
+    CHECK(ff_eval(ff, "see sq") == FF_OK);
+    const char *text = ff_word_source(ff, ff_find(ff, "sq"));
+    CHECK(text && strcmp(text, g_out) == 0);
+    text = ff_word_source(ff, ff_find(ff, "v"));
+    CHECK(text && strcmp(text, "variable v 42 v !\n") == 0);
+    CHECK(ff_word_source(ff, ff_find(ff, "dup")) == NULL);
+    CHECK(ff_errno(ff) == FF_ERR_UNSUPPORTED);
+    CHECK(ff_word_source(ff, ff_find(ff, "name-length")) == NULL);
+    expect_output(ff, "name-length swap .", "4", __LINE__);
+    CHECK(ff_eval(ff, "name-length") == FF_ERR_MISSING || ff_errno(ff) != FF_OK);
+    ff_free(ff);
+}
+
+/* ff_rebuild() replaces a word and compiles the words after it again,
+   so they use the new version; an error anywhere leaves the words as
+   they were. */
+static void test_rebuild(void)
+{
+    static const ff_native_word_t WORDS[] =
+    {
+        FF_NATIVE("rebuild-target", nat_rebuild_target, NULL),
+        FF_NATIVE("rebuild-a", nat_rebuild_a, NULL),
+        FF_NATIVE_END,
+    };
+    ff_rebuild_info_t info;
+
+    /* Callers, a deferred word, a variable holding an xt; a deferred
+       word and a variable before the rebuilt words get theirs back. */
+    ff_t *ff = new_rebuild_engine();
+    CHECK(ff_eval(ff, "defer hook  variable keep") == FF_OK);
+    CHECK(ff_eval(ff, ": sq dup * ;  : quad sq sq ;  variable v  ' quad v !  defer d  ' sq is d") == FF_OK);
+    CHECK(ff_eval(ff, "' quad is hook  ' quad keep !") == FF_OK);
+    const size_t before = ff_word_count(ff);
+    CHECK(rebuild(ff, "sq", ": sq dup + ;", false, &info) == FF_OK);
+    CHECK(info.replaced && info.rebuilt == 3 && !info.in_source);
+    CHECK(ff_word_count(ff) == before);
+    expect_output(ff, "3 quad .", "12", __LINE__);
+    expect_output(ff, "3 d .", "6", __LINE__);
+    expect_output(ff, "3 v @ execute .", "12", __LINE__);
+    expect_output(ff, "3 hook .", "12", __LINE__);
+    expect_output(ff, "3 keep @ execute .", "12", __LINE__);
+    CHECK(g_warn_non_unique == 0);
+
+    /* An error in the new text changes nothing. */
+    CHECK(rebuild(ff, "sq", ": sq dup\n nosuchword ;", false, &info) == FF_ERR_UNDEFINED);
+    CHECK(!info.replaced && info.in_source && ff_err_line(ff) == 2);
+    CHECK(ff_word_count(ff) == before);
+    expect_output(ff, "3 quad .", "12", __LINE__);
+
+    /* A text using a word defined after it compiles after every word,
+       but not in its place: the words stay as they were. */
+    CHECK(ff_eval(ff, ": a 1 ;  : b 2 ;") == FF_OK);
+    CHECK(rebuild(ff, "a", ": a b ;", false, &info) == FF_ERR_UNDEFINED);
+    CHECK(!info.replaced && info.in_source);
+    expect_output(ff, "a .", "1", __LINE__);
+    expect_output(ff, "b .", "2", __LINE__);
+
+    /* Another name: a new word, and the old one stays. */
+    CHECK(rebuild(ff, "a", ": cube dup dup * * ;", false, &info) == FF_OK);
+    CHECK(!info.replaced);
+    expect_output(ff, "3 cube .", "27", __LINE__);
+    expect_output(ff, "a .", "1", __LINE__);
+
+    /* The name with another word in the text is refused. */
+    CHECK(rebuild(ff, "b", ": helper 5 ;  : b helper ;", false, &info) == FF_ERR_MALFORMED);
+    CHECK(ff_find(ff, "helper") == NULL);
+    expect_output(ff, "b .", "2", __LINE__);
+    ff_free(ff);
+
+    /* A data word takes its new value, and the words using it see it. */
+    ff = new_rebuild_engine();
+    CHECK(ff_eval(ff, "variable v  5 v !  : getv v @ ;") == FF_OK);
+    CHECK(rebuild(ff, "v", "variable v  7 v !", false, &info) == FF_OK);
+    CHECK(info.replaced && info.rebuilt == 1);
+    expect_output(ff, "getv .", "7", __LINE__);
+    ff_free(ff);
+
+    /* A word after the rebuilt one that can't be made again whole stops
+       the rebuild, unless that is allowed. */
+    ff = new_rebuild_engine();
+    CHECK(ff_eval(ff, ": base 1 ;  : multi create 0 , does> drop 1 does> drop 2 ;  multi m  m drop") == FF_OK);
+    CHECK(rebuild(ff, "base", ": base 3 ;", false, &info) == FF_ERR_UNSUPPORTED);
+    CHECK(!info.replaced && g_warn_unsupported > 0);
+    expect_output(ff, "base .", "1", __LINE__);
+    CHECK(rebuild(ff, "base", ": base 3 ;", true, &info) == FF_OK);
+    CHECK(info.replaced && info.rebuilt == 2);
+    expect_output(ff, "base .", "3", __LINE__);
+    ff_free(ff);
+
+    /* A word after it that no longer compiles: everything back as it was. */
+    ff = new_rebuild_engine();
+    CHECK(ff_eval(ff, ": pair create , , does> @ ;  1 2 pair p") == FF_OK);
+    CHECK(rebuild(ff, "pair", ": pair create , , , does> @ ;", false, &info) != FF_OK);
+    CHECK(!info.replaced && !info.in_source);
+    expect_output(ff, "p .", "2", __LINE__);
+    CHECK(ff_eval(ff, "3 4 pair q") == FF_OK);
+    expect_output(ff, "q .", "4", __LINE__);
+    ff_free(ff);
+
+    /* Not while a word after it runs. */
+    ff = new_rebuild_engine();
+    CHECK(ff_register(ff, WORDS) == FF_OK);
+    CHECK(ff_eval(ff, ": target 1 ;  : runner rebuild-target ;") == FF_OK);
+    reset_output();
+    CHECK(ff_eval(ff, "runner .") == FF_OK);
+    char expected[32];
+    snprintf(expected, sizeof(expected), "%d", (int)FF_ERR_FORGET_PROT);
+    CHECK(strcmp(g_out, expected) == 0);
+    expect_output(ff, "target .", "1", __LINE__);
+
+    /* Asked by a native word, the rebuild puts the words back after a
+       text that fails in the word's place, as for the host; `quit` in
+       the text stops it before anything changes, and goes on unwinding
+       past the native word. */
+    CHECK(ff_eval(ff, ": a 1 ;  : b 2 ;  : c a b + ;") == FF_OK);
+    g_rebuild_text = ": a b ;";
+    reset_output();
+    CHECK(ff_eval(ff, "rebuild-a .") == FF_OK);
+    snprintf(expected, sizeof(expected), "%d", (int)FF_ERR_UNDEFINED);
+    CHECK(strcmp(g_out, expected) == 0);
+    expect_output(ff, "a . c .", "13", __LINE__);
+    g_rebuild_text = ": a 5 ;  quit";
+    reset_output();
+    CHECK(ff_eval(ff, "rebuild-a .") == FF_OK);
+    CHECK(g_out[0] == '\0');
+    expect_output(ff, "a . c .", "13", __LINE__);
+    g_rebuild_text = ": a 5 ;";
+    expect_output(ff, "rebuild-a . a . c .", "057", __LINE__);
+    ff_free(ff);
+
+    /* While the words are put back, an abort waits: neither the
+       watchdog's answer nor a request stops the code. */
+    ff_platform_t p =
+    {
+        .vprintf           = capture_vprintf,
+        .watchdog          = aborting_watchdog,
+        .watchdog_interval = 1,
+    };
+    ff = ff_new(&p);
+    ff->platform.context = ff;
+    g_abort_calls = 0;
+    ff->restoring = true;
+    CHECK(ff_eval(ff, ": spin 2000 0 do loop ;  spin") == FF_OK);
+    ff->restoring = false;
+    CHECK(g_abort_calls > 0);
+    CHECK(ff_eval(ff, "spin") == FF_ERR_ABORTED);
+    ff_free(ff);
+}
+
 #if FF_WITH_SYSTEM && FF_WITH_FILES
 static int  g_commands;
 static char g_last_command[64];
@@ -1743,6 +1985,8 @@ int main(void)
     test_comments();
     test_see_round_trip();
     test_save();
+    test_word_source();
+    test_rebuild();
 #if FF_WITH_SYSTEM && FF_WITH_FILES
     test_sandbox();
 #endif

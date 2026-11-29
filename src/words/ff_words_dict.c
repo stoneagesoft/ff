@@ -246,7 +246,10 @@ static const ff_word_t *ff_see_opcode_to_word(const ff_dict_t *d,
  * later isn't there yet, and the host's words and the built-ins are
  * there from the start, the host registering its words before it loads
  * the file. A word whose name finds another word there is reached with
- * `nth-word`.
+ * `nth-word`. A rebuild (ff_rebuild()) writes a word and the words after
+ * it, to make them again at the same place: the words before it stay,
+ * with their names and numbers, and their cells that refer to the words
+ * made again are stored once those are there.
  * ------------------------------------------------------------------- */
 
 /* A cell ff_save() wrote as 0, because it refers to a word the file makes
@@ -264,6 +267,13 @@ typedef struct
                                    NULL for `see`, which is read at the prompt */
     size_t            count;    /* how many */
     size_t            point;    /* ff_save(): the word being written, by its place in order */
+    size_t            first;    /* where in ff_dict::words the words of order begin: 0 for a
+                                   file; for a rebuild, the first word made again */
+    size_t            base;     /* the `nth-word` number of order[0], less one: 0 for a file;
+                                   for a rebuild, the words before it Forth code made */
+    bool              rebuild;  /* ff_rebuild(): the words before order[0] stay */
+    bool              quiet;    /* nothing to warn about: the word written is replaced */
+    size_t            losses;   /* what the text can't give back, each warned about */
     see_patch_t      *patches;  /* ff_save(): the cells to store at the end */
     size_t            n_patches;
     size_t            cap_patches;
@@ -315,11 +325,18 @@ static bool see_finds(const see_src_t *s, const ff_word_t *w, size_t limit)
     if (at != SIZE_MAX)
         return true;
 
-    /* A word that is there before the file: the newest of the host's
-       words with that name, or else the built-in. */
+    /* A word that is there before the text: the newest with that name of
+       the host's words — and, for a rebuild, of the words before the
+       first one made again — or else the built-in. */
     for (size_t i = d->count; i-- > 0; )
-        if ((d->words[i]->flags & FF_WORD_HOST) && ff_dict_name_eq(d->words[i]->name, w->name))
-            return d->words[i] == w;
+    {
+        const ff_word_t *x = d->words[i];
+        if (x == s->ff->compiling
+                || (i >= s->first && !(x->flags & (FF_WORD_HOST | FF_WORD_NATIVE))))
+            continue;
+        if (ff_dict_name_eq(x->name, w->name))
+            return x == w;
+    }
     return ff_dict_peek_builtin(d, w->name) == w;
 }
 
@@ -329,12 +346,27 @@ static bool see_finds(const see_src_t *s, const ff_word_t *w, size_t limit)
    ff_nth_word() gives. */
 static size_t see_nth(const see_src_t *s, const ff_word_t *w, size_t limit)
 {
+    const ff_t *ff = s->ff;
     if (s->order)
     {
         const size_t at = see_place(s, w);
-        return at < limit ? at + 1 : 0;
+        if (at != SIZE_MAX)
+            return at < limit ? s->base + at + 1 : 0;
+        if (!s->rebuild || w == ff->compiling)
+            return 0;
+        /* A word before the first one made again keeps its number. */
+        size_t n = 0;
+        for (size_t i = 0; i < s->first; ++i)
+        {
+            const ff_word_t *x = ff->dict.words[i];
+            if (x->flags & FF_WORD_HOST)
+                continue;
+            ++n;
+            if (x == w)
+                return n;
+        }
+        return 0;
     }
-    const ff_t *ff = s->ff;
     size_t n = 0;
     for (size_t i = ff->load_base == SIZE_MAX ? 0 : ff->load_base; i < ff->dict.count; ++i)
     {
@@ -395,11 +427,13 @@ static uintptr_t see_data_end(const ff_word_t *w)
     return (uintptr_t)(w->heap.data + w->heap.size);
 }
 
-/* True if @p w holds data and is one of the words being written: the code
-   of a colon definition, a string literal in it, isn't data. */
+/* True if @p w holds data and is one of the words being written — for a
+   rebuild, or one before them, which stays: the code of a colon
+   definition, a string literal in it, isn't data. */
 static bool see_data_word(const see_src_t *s, const ff_word_t *w)
 {
-    return w && ff_word_holds_data(w) && (!s->order || see_place(s, w) != SIZE_MAX);
+    return w && ff_word_holds_data(w)
+        && (!s->order || s->rebuild || see_place(s, w) != SIZE_MAX);
 }
 
 /* The word being written whose data the address @p a is in — or, if no
@@ -456,19 +490,57 @@ static bool see_patch(see_src_t *s, const ff_word_t *w, size_t cell)
     return true;
 }
 
+/* Note something the text can't give back, and warn of it with the
+   message @p fmt — unless the word written is one being replaced
+   (see_src_t::quiet). */
+static void see_lose(see_src_t *s, const char *fmt, ...) FF_PRINTF_FMT(2, 3);
+static void see_lose(see_src_t *s, const char *fmt, ...)
+{
+    if (s->quiet)
+        return;
+    ++s->losses;
+    va_list args;
+    va_start(args, fmt);
+    char text[FF_ERROR_MSG_SIZE];
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    ff_tracef(s->ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED, "%s", text);
+}
+
 /* Warn, when saving, that @p w holds the xt @p v as a number: its word
    is a built-in or one of the host's that a newer word of its name hides,
    which no source can refer to. */
-static void see_warn_hidden(const see_src_t *s, const ff_word_t *w, ff_int_t v)
+static void see_warn_hidden(see_src_t *s, const ff_word_t *w, ff_int_t v)
 {
     const ff_word_t *xt = (const ff_word_t *)(intptr_t)v;
     if (s->order && v && ff_word_valid(s->ff, xt))
-        ff_tracef(s->ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
-                  FF_TR(s->ff, FF_TR_EN("'%s': the xt of '%s' it holds is saved as a number: a "
-                                        "newer word hides '%s'."),
-                               FF_TR_RU("«%s»: токен исполнения «%s» сохранён числом — «%s» "
-                                        "скрыто более новым словом.")),
-                  w->name, xt->name, xt->name);
+        see_lose(s, FF_TR(s->ff, FF_TR_EN("'%s': the xt of '%s' it holds is saved as a number: a "
+                                          "newer word hides '%s'."),
+                                 FF_TR_RU("«%s»: токен исполнения «%s» сохранён числом — «%s» "
+                                          "скрыто более новым словом.")),
+                 w->name, xt->name, xt->name);
+}
+
+/* The word made again whose heap holds the address @p a — its code or
+   its data — or NULL. */
+static const ff_word_t *see_rebuilt_heap_at(const see_src_t *s, uintptr_t a)
+{
+    const ff_region_t *r = ff_dict_region_at(&s->ff->dict, (const void *)a);
+    const ff_word_t *w = r ? ff_heap_word(r->owner) : NULL;
+    return w && see_place(s, w) != SIZE_MAX ? w : NULL;
+}
+
+/* Warn, when rebuilding, that @p w holds @p v, an address in the code of
+   a word made again — a string literal's — which then lies elsewhere. */
+static void see_warn_code(see_src_t *s, const ff_word_t *w, ff_int_t v)
+{
+    const ff_word_t *in = s->rebuild ? see_rebuilt_heap_at(s, (uintptr_t)(intptr_t)v) : NULL;
+    if (in)
+        see_lose(s, FF_TR(s->ff, FF_TR_EN("'%s': it holds an address in the code of '%s', which "
+                                          "rebuilding moves."),
+                                 FF_TR_RU("«%s»: хранит адрес в коде «%s», а пересборка его "
+                                          "сдвинет.")),
+                 w->name, in->name);
 }
 
 /* Cell @p i of @p w as source, into @p buf: a reference where it holds
@@ -487,6 +559,7 @@ static see_ref_t see_cell(see_src_t *s, const ff_word_t *w, size_t i, size_t lim
     {
         if (w->opcode != FF_OP_DEFER_RUNTIME)
             see_warn_hidden(s, w, v);
+        see_warn_code(s, w, v);
         snprintf(buf, size, "%" FF_PRIdCELL, v);
     }
     return r;
@@ -1467,11 +1540,10 @@ static void see_defer(see_src_t *s, const ff_word_t *w)
                                         FF_TR_RU("  \\ вызывает %s, скрытое более новым словом с тем же именем")),
                           target->name);
                 if (s->order)
-                    ff_tracef(ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
-                              FF_TR(ff, FF_TR_EN("'%s': its action isn't saved: a newer word hides '%s'."),
-                                        FF_TR_RU("«%s»: действие не сохранено — «%s» скрыто более "
-                                                 "новым словом.")),
-                              w->name, target->name);
+                    see_lose(s, FF_TR(ff, FF_TR_EN("'%s': its action isn't saved: a newer word hides '%s'."),
+                                          FF_TR_RU("«%s»: действие не сохранено — «%s» скрыто более "
+                                                   "новым словом.")),
+                             w->name, target->name);
                 break;
         }
     }
@@ -1516,12 +1588,11 @@ static void see_does(see_src_t *s, const ff_word_t *w)
         ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ %s: only its data is saved, not its does> code.\n"),
                                 FF_TR_RU("\\ %s: сохранены только данные, без кода does>.\n")),
                   w->name);
-        ff_tracef(ff, FF_SEV_WARNING | FF_ERR_UNSUPPORTED,
-                  FF_TR(ff, FF_TR_EN("'%s': only its data is saved: its does> code is not the "
-                                     "first does> of a defining word."),
-                            FF_TR_RU("«%s»: сохранены только данные — его код does> не первое "
-                                     "does> определяющего слова.")),
-                  w->name);
+        see_lose(s, FF_TR(ff, FF_TR_EN("'%s': only its data is saved: its does> code is not the "
+                                       "first does> of a defining word."),
+                              FF_TR_RU("«%s»: сохранены только данные — его код does> не первое "
+                                       "does> определяющего слова.")),
+                 w->name);
         return;
     }
     if (parent)
@@ -1614,17 +1685,22 @@ void ff_w_see_impl(ff_t *ff)
 
 /* The cells written as 0 because they refer to words the file makes
    later, stored now that every word is there: `' later is d` for a
-   deferred word, `' later v !` or `buf ' table >body 8 + !` for others. */
-static void see_write_patches(see_src_t *s)
+   deferred word, `' later v !` or `buf ' table >body 8 + !` for others.
+   Those of the word @p skip are left out, or only those of @p only are
+   written. */
+static void see_write_patches(see_src_t *s, const ff_word_t *skip, const ff_word_t *only)
 {
     ff_t *ff = s->ff;
-    if (!s->n_patches)
-        return;
-    ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ Cells that refer to words made after them.\n"),
-                            FF_TR_RU("\\ Ячейки, которые ссылаются на слова, сделанные после них.\n")));
+    bool any = false;
     for (size_t i = 0; i < s->n_patches; ++i)
     {
         const see_patch_t *p = &s->patches[i];
+        if (p->owner == skip || (only && p->owner != only))
+            continue;
+        if (!any)
+            ff_printf(ff, FF_TR(ff, FF_TR_EN("\\ Cells that refer to words made after them.\n"),
+                                    FF_TR_RU("\\ Ячейки, которые ссылаются на слова, сделанные после них.\n")));
+        any = true;
         const ff_int_t v = p->owner->heap.data[p->cell];
         char value[SEE_REF_SIZE];
         char cell[SEE_REF_SIZE];
@@ -1669,10 +1745,97 @@ bool ff_write_dictionary(ff_t *ff)
         see_word(&s, s.order[s.point]);
     }
     if (!s.failed)
-        see_write_patches(&s);
+        see_write_patches(&s, NULL, NULL);
     free(s.patches);
     free(s.order);
     return !s.failed;
+}
+
+/* For a rebuild: the cells of the words before the ones made again that
+   refer to those — an xt, an address in their data — are stored once
+   they are there; an address in their code can't be given back. */
+static void see_patch_earlier(see_src_t *s)
+{
+    const ff_dict_t *d = &s->ff->dict;
+    for (size_t i = 0; i < s->first && !s->failed; ++i)
+    {
+        const ff_word_t *w = d->words[i];
+        if (!ff_word_holds_data(w))
+            continue;
+        for (size_t c = 0; c < w->heap.size; ++c)
+        {
+            const ff_int_t v = w->heap.data[c];
+            const ff_word_t *xt = (const ff_word_t *)(intptr_t)v;
+            size_t off;
+            const ff_word_t *in;
+            if (v && ff_word_valid(s->ff, xt))
+                in = xt;
+            else if (!(in = see_data_at(s, (uintptr_t)(intptr_t)v, &off)))
+            {
+                see_warn_code(s, w, v);
+                continue;
+            }
+            if (see_place(s, in) != SIZE_MAX && !see_patch(s, w, c))
+                return;
+        }
+    }
+}
+
+/** @copydoc ff_write_word */
+bool ff_write_word(ff_t *ff, const ff_word_t *w)
+{
+    see_src_t s = { .ff = ff };
+    see_word(&s, w);
+    return !s.failed;
+}
+
+/** @copydoc ff_write_rebuild */
+bool ff_write_rebuild(ff_t *ff, size_t at, ff_rebuild_text_t *parts)
+{
+    const ff_dict_t *d = &ff->dict;
+    const ff_text_t *text = ff->out_text;
+    see_src_t s = { .ff = ff, .first = at, .rebuild = true };
+
+    /* The word replaced and every word after it Forth code made; the
+       words before it keep their places and numbers. */
+    s.order = malloc((d->count - at) * sizeof(*s.order));
+    if (!s.order)
+    {
+        see_fail_oom(&s, (d->count - at) * sizeof(*s.order));
+        return false;
+    }
+    for (size_t i = at; i < d->count; ++i)
+    {
+        const ff_word_t *w = d->words[i];
+        if (!(w->flags & (FF_WORD_HOST | FF_WORD_NATIVE)) && w != ff->compiling)
+            s.order[s.count++] = w;
+    }
+    for (size_t i = 0; i < at; ++i)
+        if (!(d->words[i]->flags & FF_WORD_HOST))
+            ++s.base;
+
+    /* The word replaced comes first, for going back if the rebuild
+       fails: what it can't give back doesn't count, as the new text takes
+       its place. Its own cells that refer to the words after it are
+       stored last. */
+    s.quiet = true;
+    see_word(&s, s.order[0]);
+    s.quiet = false;
+    parts->words = text->len;
+    for (s.point = 1; s.point < s.count && !s.failed; ++s.point)
+        see_word(&s, s.order[s.point]);
+    if (!s.failed)
+        see_patch_earlier(&s);
+    if (!s.failed)
+        see_write_patches(&s, s.order[0], NULL);
+    parts->restore = text->len;
+    if (!s.failed)
+        see_write_patches(&s, NULL, s.order[0]);
+    parts->later = s.count - 1;
+    parts->losses = s.losses;
+    free(s.patches);
+    free(s.order);
+    return !s.failed && !text->failed;
 }
 
 /** @copydoc ff_word_does_body */

@@ -137,6 +137,7 @@ void ff_free(ff_t *ff)
         free(sl);
         sl = next;
     }
+    free(ff->source_text);
 
     free(ff);
 }
@@ -952,6 +953,8 @@ void ff_fail_write_file(ff_t *ff, const char *path, int err)
 /** @copydoc ff_warn_not_unique */
 void ff_warn_not_unique(ff_t *ff, const char *name)
 {
+    if (ff->quiet_redefinitions)
+        return;
     ff_tracef(ff, FF_SEV_WARNING | FF_ERR_NON_UNIQUE,
               FF_TR(ff, FF_TR_EN("'%s' isn't unique."),
                         FF_TR_RU("Слово «%s» не уникально.")), name);
@@ -2614,14 +2617,16 @@ bool ff_exec(ff_t *ff, ff_word_t *w)
        opcodes" — sub-microsecond on this hardware, and well below
        the documented 65536-default watchdog interval. The
        FF_WD_BATCH constant is defined at file scope below so the
-       local `wd_tick` declaration can reference it. */
+       local `wd_tick` declaration can reference it. While ff_rebuild()
+       puts words back (ff::restoring), an abort waits: the request
+       stays pending, and the watchdog's answer is ignored. */
     #define _FF_WATCHDOG_TICK() \
         do { \
             if (ff_unlikely(--wd_tick <= 0)) \
             { \
                 wd_tick = FF_WD_BATCH; \
                 ff->opcodes_run += FF_WD_BATCH; \
-                if (ff_unlikely(FF_ABORT_LOAD(&ff->abort_requested))) \
+                if (ff_unlikely(FF_ABORT_LOAD(&ff->abort_requested)) && !ff->restoring) \
                     goto _watchdog_abort; \
                 if (ff->platform.watchdog \
                         && ff->opcodes_run >= ff->next_watchdog_at) \
@@ -2635,7 +2640,7 @@ bool ff_exec(ff_t *ff, ff_word_t *w)
                                          ? ff->platform.watchdog_interval \
                                          : 65536; \
                     ff->next_watchdog_at = ff->opcodes_run + _step; \
-                    if (_wd != FF_WD_CONTINUE) \
+                    if (_wd != FF_WD_CONTINUE && !ff->restoring) \
                         goto _watchdog_abort; \
                 } \
             } \
@@ -2997,6 +3002,263 @@ ff_error_t ff_save(ff_t *ff, const char *path)
     return host ? ff_host_leave(ff, ec) : ec;
 }
 
+/** @copydoc ff_parse_name */
+const char *ff_parse_name(ff_t *ff, const char *word)
+{
+    return ff_parse(ff, word ? word : "", FF_TOKEN_WORD);
+}
+
+/** @copydoc ff_word_source */
+const char *ff_word_source(ff_t *ff, const ff_word_t *w)
+{
+    const bool host = ff_idle(ff);
+    if (host)
+        ff_host_enter(ff);
+    free(ff->source_text);
+    ff->source_text = NULL;
+    if (ff->state & FF_STATE_THROWN)
+        return NULL;
+
+    /* Only a word Forth code defined has a source: a built-in or the
+       host's word is C. */
+    if (!w || !ff_word_valid(ff, w) || ff_dict_is_builtin(&ff->dict, w)
+            || (w->flags & (FF_WORD_HOST | FF_WORD_NATIVE)))
+    {
+        ff_tracef(ff, FF_SEV_ERROR | FF_ERR_UNSUPPORTED,
+                  FF_TR(ff, FF_TR_EN("'%s' has no source: it is not a word Forth code defined."),
+                            FF_TR_RU("У «%s» нет исходного текста: его определил не код Форта.")),
+                  w && ff_word_valid(ff, w) ? w->name : "?");
+    }
+    else
+    {
+        ff_text_t text = {0};
+        ff->out_text = &text;
+        const bool written = ff_write_word(ff, w);
+        ff->out_text = NULL;
+        if (written && !text.failed)
+            ff->source_text = text.data ? text.data : calloc(1, 1);
+        else
+            free(text.data);
+        if (!ff->source_text && !(ff->state & FF_STATE_THROWN))
+            ff_fail_oom(ff, text.cap);
+    }
+    /* Like ff_load(), a boundary: the error is reported, not left in
+       flight in the native word that asked. */
+    if (ff->state & FF_STATE_THROWN)
+        ff_settle(ff, host);
+    return ff->source_text;
+}
+
+/** @brief An error's record, kept while ff_rebuild() puts words back. */
+typedef struct
+{
+    ff_error_t error;
+    char       msg[FF_ERROR_MSG_SIZE];
+    int        line;
+    int        pos;
+    ff_int_t   throw_code;
+} ff_error_record_t;
+
+/** @copydoc ff_rebuild */
+ff_error_t ff_rebuild(ff_t *ff, const ff_word_t *w, const char *source, bool allow_losses,
+                      ff_rebuild_info_t *info)
+{
+    ff_rebuild_info_t unused;
+    if (!info)
+        info = &unused;
+    memset(info, 0, sizeof(*info));
+    const bool host = ff_idle(ff);
+    if (host)
+        ff_host_enter(ff);
+    if (ff->state & FF_STATE_THROWN)
+        return ff->throw_code == FF_THROW_QUIT ? FF_OK : FF_ERR_CODE(ff->error);
+    if (!source)
+        source = "";
+
+    ff_dict_t *d = &ff->dict;
+    ff_error_t ec = FF_OK;
+    ff_text_t text = {0};
+    ff_rebuild_text_t parts = {0};
+    const size_t prev_base = ff->load_base;
+    size_t at = SIZE_MAX;
+
+    if (ff->compiling)
+    {
+        ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_FORGET_PROT,
+                       FF_TR(ff, FF_TR_EN("Can't rebuild while '%s' is being defined."),
+                                 FF_TR_RU("Нельзя пересобирать, пока определяется «%s».")),
+                       ff->compiling->name);
+        goto done;
+    }
+    if (w)
+    {
+        for (size_t i = 0; i < d->count; ++i)
+            if (d->words[i] == w)
+                at = i;
+        if (at == SIZE_MAX || (w->flags & (FF_WORD_HOST | FF_WORD_NATIVE)))
+        {
+            ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_UNSUPPORTED,
+                           FF_TR(ff, FF_TR_EN("'%s' is not a word Forth code defined: it can't be "
+                                              "rebuilt."),
+                                     FF_TR_RU("«%s» определил не код Форта: его не пересобрать.")),
+                           ff_word_valid(ff, w) ? w->name : "?");
+            goto done;
+        }
+        const ff_word_t *running = ff_word_running_from(ff, at);
+        if (running)
+        {
+            ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_FORGET_PROT,
+                           FF_TR(ff, FF_TR_EN("Can't rebuild '%s' while '%s' is running."),
+                                     FF_TR_RU("Нельзя пересобрать «%s», пока выполняется «%s».")),
+                           w->name, running->name);
+            goto done;
+        }
+        const ff_word_t *registered = ff_word_host_from(ff, at);
+        if (registered)
+        {
+            ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_FORGET_PROT,
+                           FF_TR(ff, FF_TR_EN("Can't rebuild '%s': '%s', which the host registered, "
+                                              "comes after it."),
+                                     FF_TR_RU("Нельзя пересобрать «%s»: после него идёт «%s», которое "
+                                              "зарегистрировал хост.")),
+                           w->name, registered->name);
+            goto done;
+        }
+
+        /* 1. The source of the word and of every word after it, while
+           they are all there. */
+        ff->out_text = &text;
+        const bool written = ff_write_rebuild(ff, at, &parts);
+        ff->out_text = NULL;
+        if (!written)
+        {
+            if (!(ff->state & FF_STATE_THROWN))
+                ff_fail_oom(ff, text.cap);
+            ec = FF_ERR_OOM;
+            goto done;
+        }
+        if (parts.losses && !allow_losses)
+        {
+            ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_UNSUPPORTED,
+                           FF_TR(ff, FF_TR_EN("Rebuilding '%s' would lose what the warnings say; "
+                                              "nothing changed."),
+                                     FF_TR_RU("Пересборка «%s» потеряла бы то, о чём "
+                                              "предупреждения; ничего не изменилось.")),
+                           w->name);
+            goto done;
+        }
+    }
+
+    /* 2. The new text, compiled after every word: an error in it changes
+       nothing. Numbers of `nth-word` count from the first word, as the
+       source above was written. */
+    ff->load_base = SIZE_MAX;
+    const size_t count = d->count;
+    ff->quiet_redefinitions = true;
+    ec = ff_eval(ff, source);
+    ff->quiet_redefinitions = false;
+    /* An exception that can't stop at a nested boundary — `quit` in the
+       text, an abort — goes on unwinding past the native word that
+       asked: nothing more runs, so nothing changes. */
+    if (ec != FF_OK || (ff->state & FF_STATE_THROWN))
+    {
+        ff_dict_truncate(d, count);
+        info->in_source = true;
+        goto done;
+    }
+    bool same = false;
+    for (size_t i = count; i < d->count; ++i)
+        same = same || (w && ff_dict_name_eq(d->words[i]->name, w->name));
+    if (d->count == count)
+    {
+        ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
+                       FF_TR(ff, FF_TR_EN("The text defines no word."),
+                                 FF_TR_RU("Текст не определяет ни одного слова.")));
+        info->in_source = true;
+        goto done;
+    }
+    /* Under another name, the text's words are new: the word stays. */
+    if (!same)
+        goto done;
+    if (d->count - count > 1)
+    {
+        ff_dict_truncate(d, count);
+        ec = ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
+                       FF_TR(ff, FF_TR_EN("The text of '%s' must define '%s' alone."),
+                                 FF_TR_RU("Текст «%s» должен определять одно «%s».")),
+                       w->name, w->name);
+        info->in_source = true;
+        goto done;
+    }
+
+    /* 3. The word and every word after it go, the one just compiled
+       with them; 4. the new text takes the word's place, and the words
+       after it are made again. */
+    ff_dict_truncate(d, at);
+    ff->quiet_redefinitions = true;
+    ec = ff_eval(ff, source);
+    bool stopped = ec != FF_OK || (ff->state & FF_STATE_THROWN);
+    if (!stopped)
+    {
+        const char saved = text.data[parts.restore];
+        text.data[parts.restore] = '\0';
+        ec = ff_eval(ff, text.data + parts.words);
+        text.data[parts.restore] = saved;
+        stopped = ec != FF_OK || (ff->state & FF_STATE_THROWN);
+        if (!stopped)
+        {
+            info->replaced = true;
+            info->rebuilt = parts.later;
+        }
+    }
+    else
+        info->in_source = true;
+    if (stopped)
+    {
+        /* 5. The old words back, as they were: the error to report is
+           still the one that stopped the rebuild. A text that compiled in
+           place after every word can still fail in the word's place — with
+           a word defined after it, say. Nothing stops this: an abort
+           waits until the words are back (ff::restoring), and an
+           exception that can't stop at a nested boundary — an abort, or
+           `quit` in the text — waits too, and goes on unwinding after. */
+        ff_error_record_t record = {ff->error, "", ff->error_line, ff->error_pos, ff->throw_code};
+        memcpy(record.msg, ff->error_msg, sizeof(record.msg));
+        const bool thrown = (ff->state & FF_STATE_THROWN) != 0;
+        ff->state &= ~FF_STATE_THROWN;
+        ff_dict_truncate(d, at);
+        ff->restoring = true;
+        const ff_error_t back = ff_eval(ff, text.data);
+        ff->restoring = false;
+        if (back == FF_OK)
+        {
+            ff->error = record.error;
+            memcpy(ff->error_msg, record.msg, sizeof(record.msg));
+            ff->error_line = record.line;
+            ff->error_pos = record.pos;
+            ff->throw_code = record.throw_code;
+            if (thrown)
+                ff->state |= FF_STATE_THROWN;
+        }
+        else
+        {
+            ec = back;
+            info->in_source = false;
+        }
+    }
+    ff->quiet_redefinitions = false;
+
+done:
+    ff->load_base = prev_base;
+    free(text.data);
+    /* Like ff_load(), a boundary: the error is reported, not left in
+       flight in the native word that asked. */
+    if (ff->state & FF_STATE_THROWN)
+        ec = ff_settle(ff, host);
+    ec = FF_ERR_CODE(ec);
+    return host && ec == FF_OK ? ff_host_leave(ff, ec) : ec;
+}
+
 /* -------------------------------------------------------------------
  * Memory-safety validators. Always compiled — the macros in ff_p.h
  * decide whether to call them. Embedders can also reach for
@@ -3175,10 +3437,55 @@ int64_t ff_throw_code(const ff_t *ff)
     return ff->error == FF_OK ? 0 : (int64_t)ff->throw_code;
 }
 
+/**
+ * Append formatted text to @p t, growing it as needed.
+ *
+ * @param t    Text.
+ * @param fmt  printf format.
+ * @param args Format arguments.
+ * @return Bytes appended; 0 once memory ran out (ff_text::failed).
+ */
+static int ff_text_vappend(ff_text_t *t, const char *fmt, va_list args)
+{
+    if (t->failed)
+        return 0;
+    va_list copy;
+    va_copy(copy, args);
+    const int n = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    if (n < 0)
+        return n;
+    const size_t need = t->len + (size_t)n + 1;
+    if (need > t->cap)
+    {
+        size_t cap = t->cap ? t->cap : 256;
+        while (cap < need)
+            cap *= 2;
+        char *data = realloc(t->data, cap);
+        if (!data)
+        {
+            t->failed = true;
+            return 0;
+        }
+        t->data = data;
+        t->cap = cap;
+    }
+    vsnprintf(t->data + t->len, (size_t)n + 1, fmt, args);
+    t->len += (size_t)n;
+    return n;
+}
+
 /** @copydoc ff_printf */
 int ff_printf(ff_t *ff, const char *fmt, ...)
 {
     va_list args;
+    if (ff->out_text)
+    {
+        va_start(args, fmt);
+        const int n = ff_text_vappend(ff->out_text, fmt, args);
+        va_end(args);
+        return n;
+    }
     if (ff->out)
     {
         va_start(args, fmt);

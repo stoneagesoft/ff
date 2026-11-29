@@ -102,6 +102,19 @@ typedef enum
 } ff_rkind_t;
 
 /**
+ * @brief Text ff_printf() collects in memory while ff::out_text points at
+ *        it: what ff_word_source() returns, and the source a rebuild
+ *        compiles again (ff_rebuild()).
+ */
+typedef struct ff_text
+{
+    char  *data;    /**< The text, NUL-terminated; NULL while empty. */
+    size_t len;     /**< Bytes of text in @ref data. */
+    size_t cap;     /**< Bytes allocated for @ref data. */
+    bool   failed;  /**< Memory ran out: the text is cut short. */
+} ff_text_t;
+
+/**
  * @struct ff
  * @brief The interpreter instance.
  *
@@ -176,6 +189,12 @@ struct ff
                                              there. */
     FILE       *out;                    /**< Where ff_printf() writes instead of the host's
                                              output — the file ff_save() is writing — or NULL. */
+    ff_text_t  *out_text;               /**< Where ff_printf() collects text instead, before
+                                             @ref out — for ff_word_source() and ff_rebuild() —
+                                             or NULL. */
+    char       *source_text;            /**< What ff_word_source() returned last, or NULL. */
+    bool        quiet_redefinitions;    /**< Say nothing when a new word takes a name in use:
+                                             ff_rebuild() makes words again under their names. */
     size_t      mark_pos;               /**< Offset of the last `then` or `begin` of @ref compiling. */
     unsigned    mark_count;             /**< How many `then`s and `begin`s at @ref mark_pos — they
                                              compile no code, so a comment's offset alone can't
@@ -191,6 +210,10 @@ struct ff
     ff_abort_flag_t abort_requested;
     uint64_t        opcodes_run;
     uint64_t        next_watchdog_at;
+    /* ff_rebuild() is putting the words back as they were: an abort —
+       ff_request_abort() or the watchdog — waits until they are all
+       there, since stopping half-way would lose the rest. */
+    bool            restoring;
 
     /* Streams `fopen` opened for Forth code and `fclose` hasn't closed.
        Bounds how many one engine keeps open, lets FF_SAFE_MEM tell a

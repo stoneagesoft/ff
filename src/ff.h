@@ -174,6 +174,81 @@ ff_error_t ff_load(ff_t *ff, const char *path);
 ff_error_t ff_save(ff_t *ff, const char *path);
 
 /**
+ * The source of a word Forth code defined, as `see` prints it — comments
+ * included, data words with their contents — for a host that shows it,
+ * an editor say. A cell that refers to a word is written as source that
+ * refers to it at the prompt (`' greet`, `3 nth-word`).
+ *
+ * @param ff Engine instance.
+ * @param w  The word (ff_find()).
+ * @return The text, owned by the engine until the next call or
+ *         ff_free(); NULL if @p w is a built-in or the host's word, which
+ *         have no source, or memory ran out — ff_strerror() says which.
+ *         Called by a native word, the error is reported, not raised in
+ *         it.
+ */
+const char *ff_word_source(ff_t *ff, const ff_word_t *w);
+
+/**
+ * @brief What ff_rebuild() did.
+ */
+typedef struct ff_rebuild_info
+{
+    bool   replaced;  /**< The text replaced the word: false when it defined words of
+                           other names, which were added, and the word stayed. */
+    size_t rebuilt;   /**< How many words after it were compiled again. */
+    bool   in_source; /**< The error is in the new text: ff_err_line() and ff_err_pos()
+                           find it there. */
+} ff_rebuild_info_t;
+
+/**
+ * Replace a word with a new text of its definition, and compile again
+ * every word defined after it, so that they use the new version — a word
+ * that calls it, a deferred word set to it, a variable that holds its
+ * xt. The words after it are made again from their source, as ff_save()
+ * writes it: with their data, and with the cells of the words before
+ * that refer to them stored again.
+ *
+ * The text is compiled after every word first; an error there changes
+ * nothing. A text that defines words of other names adds them, and the
+ * word stays. Otherwise the text must define the word alone: the word
+ * and the words after it are forgotten, the text is compiled in the
+ * word's place — where it can use only the words defined before it —
+ * and the words after it are compiled again. If either fails, they are
+ * all made again as they were, and the error is reported; an abort
+ * (ff_request_abort(), the watchdog) stops a rebuild like any error, but
+ * waits while the words are put back. The text runs twice, so it should
+ * hold definitions only.
+ *
+ * Some words can't be made again whole (see ff_save()): each is an
+ * FF_ERR_UNSUPPORTED warning, and unless @p allow_losses the rebuild
+ * stops before it changes anything.
+ *
+ * @param ff           Engine instance.
+ * @param w            The word replaced — one Forth code defined — or NULL to
+ *                     add the text's words.
+ * @param source       The new text.
+ * @param allow_losses Rebuild even if some words can't be made again whole.
+ * @param info         What was done; may be NULL.
+ * @return FF_OK; the error that stopped the rebuild otherwise
+ *         (ff_strerror()). Called by a native word, the error is
+ *         reported, not raised in it.
+ */
+ff_error_t ff_rebuild(ff_t *ff, const ff_word_t *w, const char *source, bool allow_losses,
+                      ff_rebuild_info_t *info);
+
+/**
+ * Read the name that follows in the input, for a native word that takes
+ * the name of a word after it, as `'` and `forget` do.
+ *
+ * @param ff   Engine instance.
+ * @param word The native word's name, for the error message.
+ * @return The name, valid until the next token is read; NULL, with an
+ *         error raised, if the input has none.
+ */
+const char *ff_parse_name(ff_t *ff, const char *word);
+
+/**
  * Reset the engine's transient state: clears both stacks, drops the
  * current IP, abandons a definition being compiled, clears the
  * tokenizer's comment state, and frees the transient string arena
