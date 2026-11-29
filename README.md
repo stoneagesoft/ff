@@ -206,6 +206,11 @@ if (ff_rebuild(ff, ff_find(ff, "sq"), ": sq dup + ;", false, &info) != FF_OK)
     puts(ff_strerror(ff));   /* nothing changed */
 ```
 
+To colour the text, `ff_scan()` splits it into the pieces ff reads —
+words, numbers, strings, comments, the signatures and inputs of `{`
+scopes — and `ff_lookup()` tells what a word is without marking it
+used.
+
 
 ## Stack scopes
 

@@ -312,6 +312,22 @@ normally reads as the nearest there is; one too large for a real, and
 `inf` or `nan`, don't read as numbers. Words that cannot be parsed as
 numbers are returned as `FF_TOKEN_WORD`.
 
+### Scanning source
+
+`ff_scan()` gives a host the pieces of a text as ff reads it, for
+colouring: it runs the tokenizer over the whole text, so its words,
+numbers and strings are exactly the evaluator's, and the comment
+callback (`ff_tokenizer::comment`) gives the comments, a `(` comment
+over lines included. What it adds is what the evaluator does with `{`:
+the tokenizer's signature mode (`FF_TOK_STATE_SIG`) from `{` to the `)`
+of its signature, whose input names it keeps by offset in the text, and
+a word that matches one of the innermost open scope's names exactly is
+a local, as `ff_scope_arg()` resolves it. Nothing runs, so a word that
+reads the input itself isn't followed. `ff_lookup()` is `ff_find()`
+without the mark: it peeks (`ff_dict_peek()`) and describes the word as
+`ff_word_at()` does, so colouring a text doesn't make every word in it
+count as used for `wordsused`.
+
 
 ## Eval loop
 

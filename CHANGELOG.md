@@ -133,6 +133,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 - `ff_word_source()` gives a word's text as `see` prints it, for a host
   that shows it in an editor, and `ff_parse_name()` reads the name after
   a native word, as `'` and `forget` do (`test_word_source`).
+- **`ff_scan()` splits source into the pieces ff reads,** for a host
+  that colours it: words, numbers, strings and comments, as the
+  tokenizer sees them — a `(` comment over lines included — and in a
+  `{` scope its signature and its inputs, which only the innermost
+  scope's code uses as words. `ff_lookup()` describes the word a name
+  finds without marking it used, as `ff_find()` does (`test_scan`).
 - **`ff_save()` saves the dictionary as source,** the counterpart of
   `ff_load()`: every word Forth code defined, oldest first, as source
   that makes it again as it is — colon definitions as `see` prints them,

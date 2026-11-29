@@ -1645,6 +1645,87 @@ static void test_rebuild(void)
     ff_free(ff);
 }
 
+/* The pieces ff_scan() gives, written as KIND[text] one after another. */
+static char   g_pieces[1024];
+static size_t g_pieces_len;
+static int    g_pieces_left;
+
+static bool log_piece(void *ctx, const ff_piece_t *piece)
+{
+    static const char KINDS[] = "?WNSCGL";
+    const char *text = (const char *)ctx;
+    int n = snprintf(g_pieces + g_pieces_len, sizeof(g_pieces) - g_pieces_len, "%c[%.*s]",
+                     KINDS[piece->kind], (int)piece->length, text + piece->start);
+    if (n > 0 && (size_t)n < sizeof(g_pieces) - g_pieces_len)
+        g_pieces_len += (size_t)n;
+    return --g_pieces_left != 0;
+}
+
+/* Scan @p text and check the pieces: K[text], K the first letter of the
+   kind (W word, N number, S string, C comment, G signature, L local). */
+static void expect_pieces(const char *text, const char *expected, int limit, int line)
+{
+    g_pieces_len = 0;
+    g_pieces[0] = '\0';
+    g_pieces_left = limit;
+    ff_scan(text, log_piece, (void *)text);
+    if (strcmp(g_pieces, expected) != 0)
+    {
+        fprintf(stderr, "%s:%d: ff_scan gave '%s', not '%s'\n", __FILE__, line, g_pieces,
+                expected);
+        ++g_failures;
+    }
+}
+
+/* ff_scan() splits source as the reader does, and ff_lookup() describes a
+   word without marking it used. */
+static void test_scan(void)
+{
+    expect_pieces(": sq ( n -- n*n ) dup * ;  \\ square",
+                  "W[:]W[sq]C[( n -- n*n )]W[dup]W[*]W[;]C[\\ square]", -1, __LINE__);
+    expect_pieces("42 -7 0x1F 1.5 -2e3 1+ 0xZZ -",
+                  "N[42]N[-7]N[0x1F]N[1.5]N[-2e3]W[1+]W[0xZZ]W[-]", -1, __LINE__);
+    expect_pieces(".\" \"a \\\"b\\\" c\" \"x\"y",
+                  "W[.\"]S[\"a \\\"b\\\" c\"]S[\"x\"]W[y]", -1, __LINE__);
+    expect_pieces("( one\ntwo ) three \\\nfour", "C[( one\ntwo )]W[three]C[\\]W[four]",
+                  -1, __LINE__);
+    expect_pieces("dup \"abc", "W[dup]S[\"abc]", -1, __LINE__);
+    expect_pieces("dup ( abc", "W[dup]C[( abc]", -1, __LINE__);
+    expect_pieces("", "", -1, __LINE__);
+
+    /* A scope's inputs are its code's words, as exactly as ff matches
+       them; an inner scope hides the outer one's, and `}` shows them
+       again. */
+    expect_pieces(": f { ( a b -- c ) a b + A } a ;",
+                  "W[:]W[f]W[{]G[(]L[a]L[b]G[--]G[c]G[)]L[a]L[b]W[+]W[A]W[}]W[a]W[;]", -1,
+                  __LINE__);
+    expect_pieces("{ ( a -- ) { ( b -- ) a b } a b }",
+                  "W[{]G[(]L[a]G[--]G[)]W[{]G[(]L[b]G[--]G[)]W[a]L[b]W[}]L[a]W[b]W[}]", -1,
+                  __LINE__);
+    expect_pieces("{ ( ... -- ... ) }", "W[{]G[(]G[...]G[--]G[...]G[)]W[}]", -1, __LINE__);
+    expect_pieces("{ (\n a\n -- ) a }", "W[{]G[(]L[a]G[--]G[)]L[a]W[}]", -1, __LINE__);
+    /* `{` with no signature after it opens no scope. */
+    expect_pieces("{ x } x", "W[{]W[x]W[}]W[x]", -1, __LINE__);
+
+    /* The visitor stops the scan. */
+    expect_pieces("a b ( c ) d", "W[a]W[b]", 2, __LINE__);
+    expect_pieces("a ( b ) ( c ) d", "W[a]C[( b )]", 2, __LINE__);
+
+    ff_t *ff = new_engine(0);
+    ff_word_info_t info;
+    CHECK(ff_lookup(ff, "IF", &info) && (info.flags & FF_WORD_IMMEDIATE)
+          && (info.flags & FF_WORD_STATIC) && strcmp(info.name, "if") == 0);
+    CHECK(!ff_lookup(ff, "nosuch", &info));
+    CHECK(!ff_lookup(ff, NULL, &info));
+    CHECK(ff_eval(ff, ": sq dup * ;") == FF_OK);
+    CHECK(ff_lookup(ff, "sq", &info) && (info.flags & FF_WORD_COLON)
+          && !(info.flags & FF_WORD_USED));
+    CHECK(ff_lookup(ff, "rot", &info) && !(info.flags & FF_WORD_USED));
+    CHECK(ff_find(ff, "rot") != NULL);
+    CHECK(ff_lookup(ff, "rot", &info) && (info.flags & FF_WORD_USED));
+    ff_free(ff);
+}
+
 #if FF_WITH_SYSTEM && FF_WITH_FILES
 static int  g_commands;
 static char g_last_command[64];
@@ -1987,6 +2068,7 @@ int main(void)
     test_save();
     test_word_source();
     test_rebuild();
+    test_scan();
 #if FF_WITH_SYSTEM && FF_WITH_FILES
     test_sandbox();
 #endif

@@ -606,6 +606,75 @@ size_t ff_word_count(const ff_t *ff);
  */
 bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info);
 
+/**
+ * Describe the word a name finds, as the interpreter finds it — user
+ * words shadowing built-ins, ASCII letters in either case — without
+ * marking it used: for a host that only looks at words, an editor
+ * colouring source say, which ff_find() would mark as used every word
+ * it sees.
+ *
+ * @param ff   Engine instance.
+ * @param name The name.
+ * @param info Filled in when a word is found.
+ * @return false if the name finds no word (@p info is left as it was).
+ */
+bool ff_lookup(const ff_t *ff, const char *name, ff_word_info_t *info);
+
+/* ===================================================================
+ * Scanning source
+ * =================================================================== */
+
+/**
+ * @brief What a piece of source text is (ff_scan()).
+ */
+typedef enum ff_piece_kind
+{
+    FF_PIECE_WORD = 1,  /**< A word — what ff_lookup() describes — or a name a word reads
+                             after it. */
+    FF_PIECE_NUMBER,    /**< An integer or real literal. */
+    FF_PIECE_STRING,    /**< A string literal, its quotes included. */
+    FF_PIECE_COMMENT,   /**< A `( … )` or `\ …` comment. */
+    FF_PIECE_SIGNATURE, /**< Of a `{` scope's `( … -- … )`: the brackets, `--`, `...` and the
+                             output names, which only document. */
+    FF_PIECE_LOCAL      /**< An input a `{` scope's signature names — there, and where the
+                             scope's code uses it as a word. */
+} ff_piece_kind_t;
+
+/**
+ * @brief A piece of source text (ff_scan()).
+ */
+typedef struct ff_piece
+{
+    ff_piece_kind_t kind;   /**< What it is. */
+    size_t          start;  /**< Offset of its first byte in the text. */
+    size_t          length; /**< Its length in bytes. */
+} ff_piece_t;
+
+/**
+ * @brief Called by ff_scan() for each piece, in order.
+ * @param ctx   The context given to ff_scan().
+ * @param piece The piece.
+ * @return false to stop the scan.
+ */
+typedef bool (*ff_scan_fn)(void *ctx, const ff_piece_t *piece);
+
+/**
+ * Split source text into the pieces ff reads it as, for a host that
+ * colours it — an editor, say: words, numbers, strings and comments, as
+ * one evaluation of the text sees them, so a `(` comment runs on over
+ * lines; and in a `{` scope, its signature and its inputs, which the
+ * scope's code uses as words — only the innermost scope's, as ff
+ * resolves them. Nothing runs and nothing is looked up (ff_lookup()
+ * says what a word is): a word that reads the input itself, as `parse`
+ * does, isn't followed, and what it would read is scanned as pieces
+ * too. An unclosed comment or string runs to the end of the text.
+ *
+ * @param text  The source, NUL-terminated.
+ * @param visit Called for each piece.
+ * @param ctx   Passed to @p visit.
+ */
+void ff_scan(const char *text, ff_scan_fn visit, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

@@ -345,14 +345,15 @@ size_t ff_word_count(const ff_t *ff)
     return ff_dict_total_count(&ff->dict);
 }
 
-/** @copydoc ff_word_at */
-bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info)
+/**
+ * Describe a word of the dictionary (ff_word_at(), ff_lookup()).
+ *
+ * @param d    The dictionary.
+ * @param w    The word.
+ * @param info Filled in.
+ */
+static void ff_word_describe(const ff_dict_t *d, const ff_word_t *w, ff_word_info_t *info)
 {
-    const ff_dict_t *d = &ff->dict;
-    const ff_word_t *w = ff_dict_word_at(d, index);
-    if (!w)
-        return false;
-
     /* The engine's own flags, USED as this engine sees it: a shared
        built-in's is kept in a bitmap per engine, not in the word. */
     ff_word_flags_t flags = w->flags & ~(ff_word_flags_t)FF_WORD_USED;
@@ -388,6 +389,26 @@ bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info)
         info->data = NULL;
         info->data_size = 0;
     }
+}
+
+/** @copydoc ff_word_at */
+bool ff_word_at(const ff_t *ff, size_t index, ff_word_info_t *info)
+{
+    const ff_word_t *w = ff_dict_word_at(&ff->dict, index);
+    if (!w)
+        return false;
+    ff_word_describe(&ff->dict, w, info);
+    return true;
+}
+
+/** @copydoc ff_lookup */
+bool ff_lookup(const ff_t *ff, const char *name, ff_word_info_t *info)
+{
+    /* Peeking, not ff_dict_lookup(): looking doesn't use the word. */
+    const ff_word_t *w = name ? ff_dict_peek(&ff->dict, name) : NULL;
+    if (!w)
+        return false;
+    ff_word_describe(&ff->dict, w, info);
     return true;
 }
 
@@ -3006,6 +3027,185 @@ ff_error_t ff_save(ff_t *ff, const char *path)
 const char *ff_parse_name(ff_t *ff, const char *word)
 {
     return ff_parse(ff, word ? word : "", FF_TOKEN_WORD);
+}
+
+/** What ff_scan() keeps while it reads: the text and whom it tells. */
+typedef struct ff_scan_state
+{
+    const char *text;    /**< The text scanned. */
+    ff_scan_fn  visit;   /**< Called for each piece. */
+    void       *ctx;     /**< Passed to @ref visit. */
+    bool        stopped; /**< @ref visit asked to stop. */
+} ff_scan_state_t;
+
+/**
+ * The tokenizer's comment callback while ff_scan() reads: a comment it
+ * skips is a piece.
+ *
+ * @param ctx  The scan's state.
+ * @param text The comment, in the text scanned.
+ * @param len  Its length in bytes.
+ * @param more Not used: a scan is one source, so no comment goes on from
+ *             an earlier one.
+ */
+static void ff_scan_comment(void *ctx, const char *text, size_t len, bool more)
+{
+    (void)more;
+    ff_scan_state_t *s = (ff_scan_state_t *)ctx;
+    if (s->stopped || len == 0)
+        return;
+    const ff_piece_t piece = {FF_PIECE_COMMENT, (size_t)(text - s->text), len};
+    s->stopped = !s->visit(s->ctx, &piece);
+}
+
+/** @copydoc ff_scan */
+void ff_scan(const char *text, ff_scan_fn visit, void *ctx)
+{
+    if (!text || !visit)
+        return;
+    ff_scan_state_t s = {text, visit, ctx, false};
+    ff_tokenizer_t t;
+    ff_tokenizer_init(&t);
+    t.comment = ff_scan_comment;
+    t.comment_ctx = &s;
+
+    /* The inputs of the open `{` scopes, where the text names them; the
+       innermost scope's are its code's words (ff_scope_arg()). Scopes
+       past FF_CSCOPE_DEPTH, which ff refuses, are only counted, so that
+       their `}` doesn't close a scope kept here. */
+    struct
+    {
+        uint32_t start;
+        uint32_t length;
+    } names[FF_CSCOPE_DEPTH][FF_SCOPE_ARGS_MAX];
+    int counts[FF_CSCOPE_DEPTH];
+    int depth = 0;
+    int deeper = 0;
+    enum
+    {
+        SIG_NONE,    /* not in a signature */
+        SIG_OPEN,    /* after `{`: its `(` comes next */
+        SIG_INPUTS,  /* before `--`: the names of the inputs */
+        SIG_OUTPUTS  /* after `--`, up to `)` */
+    } sig = SIG_NONE;
+
+    int pos = 0;
+    while (!s.stopped)
+    {
+        /* As the evaluator does: in a signature `(` is a word, not a comment. */
+        if (sig != SIG_NONE)
+            t.state |= FF_TOK_STATE_SIG;
+        else
+            t.state &= ~FF_TOK_STATE_SIG;
+        const ff_token_t tok = ff_tokenizer_next(&t, text, &pos);
+        if (s.stopped)
+            return;
+
+        ff_piece_t piece = {FF_PIECE_WORD, (size_t)t.pos, 0};
+        if (tok == FF_TOKEN_NULL)
+        {
+            /* An unterminated string runs to the end; a comment that does
+               has been told already. */
+            if (t.state & FF_TOK_STATE_STRING)
+            {
+                piece.kind = FF_PIECE_STRING;
+                piece.length = strlen(text + t.pos);
+                visit(ctx, &piece);
+            }
+            return;
+        }
+        /* A word or a number ends where the whitespace after it begins. */
+        size_t end = (size_t)pos;
+        if (tok != FF_TOKEN_STRING)
+            while (end > piece.start && isspace((unsigned char)text[end - 1]))
+                --end;
+        piece.length = end - piece.start;
+
+        if (tok == FF_TOKEN_INTEGER || tok == FF_TOKEN_REAL)
+            piece.kind = FF_PIECE_NUMBER;
+        else if (tok == FF_TOKEN_STRING)
+            piece.kind = FF_PIECE_STRING;
+
+        if (tok != FF_TOKEN_WORD)
+        {
+            /* `{` not followed by its signature: ff refuses it. */
+            if (sig == SIG_OPEN)
+            {
+                sig = SIG_NONE;
+                if (deeper > 0)
+                    --deeper;
+                else
+                    --depth;
+            }
+        }
+        else if (sig == SIG_OPEN)
+        {
+            if (strcmp(t.token, "(") == 0)
+            {
+                sig = SIG_INPUTS;
+                piece.kind = FF_PIECE_SIGNATURE;
+            }
+            else
+            {
+                sig = SIG_NONE;
+                if (deeper > 0)
+                    --deeper;
+                else
+                    --depth;
+            }
+        }
+        else if (sig == SIG_INPUTS)
+        {
+            piece.kind = FF_PIECE_SIGNATURE;
+            if (strcmp(t.token, "--") == 0)
+                sig = SIG_OUTPUTS;
+            else if (strcmp(t.token, ")") == 0)
+                sig = SIG_NONE;
+            else if (strcmp(t.token, "...") != 0)
+            {
+                piece.kind = FF_PIECE_LOCAL;
+                if (deeper == 0 && counts[depth - 1] < FF_SCOPE_ARGS_MAX)
+                {
+                    names[depth - 1][counts[depth - 1]].start = (uint32_t)piece.start;
+                    names[depth - 1][counts[depth - 1]].length = (uint32_t)piece.length;
+                    ++counts[depth - 1];
+                }
+            }
+        }
+        else if (sig == SIG_OUTPUTS)
+        {
+            piece.kind = FF_PIECE_SIGNATURE;
+            if (strcmp(t.token, ")") == 0)
+                sig = SIG_NONE;
+        }
+        else if (strcmp(t.token, "{") == 0)
+        {
+            if (depth < FF_CSCOPE_DEPTH)
+                counts[depth++] = 0;
+            else
+                ++deeper;
+            sig = SIG_OPEN;
+        }
+        else if (strcmp(t.token, "}") == 0)
+        {
+            if (deeper > 0)
+                --deeper;
+            else if (depth > 0)
+                --depth;
+        }
+        else if (depth > 0 && deeper == 0)
+        {
+            /* Scope names are matched exactly, as ff_scope_arg() does. */
+            for (int i = 0; i < counts[depth - 1]; ++i)
+                if (names[depth - 1][i].length == piece.length
+                        && memcmp(text + names[depth - 1][i].start, text + piece.start,
+                                  piece.length) == 0)
+                    piece.kind = FF_PIECE_LOCAL;
+        }
+
+        if (!visit(ctx, &piece))
+            return;
+    }
 }
 
 /** @copydoc ff_word_source */
