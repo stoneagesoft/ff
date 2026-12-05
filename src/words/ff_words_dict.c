@@ -211,7 +211,8 @@ void ff_w_dump_word_impl(ff_t *ff)
                    ff_tick(w->flags & FF_WORD_IMMEDIATE),
                    ff_tick(w->flags & FF_WORD_USED),
                    ff_tick(ff_word_is_native(w)),
-                   (void *)w->does,
+                   /* A native with a context keeps the context there. */
+                   w->opcode == FF_OP_CALL_CTX ? NULL : (void *)w->does,
                    w->heap.size,
                    w->heap.size * sizeof(ff_int_t));
 
@@ -565,19 +566,27 @@ static see_ref_t see_cell(see_src_t *s, const ff_word_t *w, size_t i, size_t lim
     return r;
 }
 
+/* Whether @p w is a native word an FF_OP_CALL with C function @p fn
+   calls. A native with a context has another kind of function, in the
+   same field, and is called through FF_OP_CALL_CTX. */
+static bool see_native_is(const ff_word_t *w, ff_int_t fn)
+{
+    return (w->flags & FF_WORD_NATIVE) && w->opcode == FF_OP_NONE
+        && (ff_int_t)(intptr_t)ff_word_native_fn(w) == fn;
+}
+
 /* The native word whose C function is @p fn — the newest of the host's,
    or a built-in — for a call to it in a definition; NULL if none. */
 static const ff_word_t *see_native(const ff_dict_t *d, ff_int_t fn)
 {
     const size_t total = ff_dict_total_count(d);
     for (size_t i = d->count; i-- > 0; )
-        if ((d->words[i]->flags & FF_WORD_NATIVE)
-                && (ff_int_t)(intptr_t)ff_word_native_fn(d->words[i]) == fn)
+        if (see_native_is(d->words[i], fn))
             return d->words[i];
     for (size_t i = d->count; i < total; ++i)
     {
         const ff_word_t *w = ff_dict_word_at(d, i);
-        if ((w->flags & FF_WORD_NATIVE) && (ff_int_t)(intptr_t)ff_word_native_fn(w) == fn)
+        if (see_native_is(w, fn))
             return w;
     }
     return NULL;
@@ -1188,6 +1197,15 @@ static void see_decompile_body(ff_t *ff, const ff_word_t *sig_owner,
                    carries its C function, not the word. */
                 const ff_word_t *nw = see_native(d, cells[pos + 1]);
                 see_text(pr, "%s", nw ? nw->name : "<native>");
+                pos += 2;
+                break;
+            }
+
+            /* A call to a native word with a context carries the word. */
+            case FF_OP_CALL_CTX:
+            {
+                ff_word_t *nw = (ff_word_t *)(intptr_t)cells[pos + 1];
+                see_text(pr, "%s", nw->name);
                 pos += 2;
                 break;
             }

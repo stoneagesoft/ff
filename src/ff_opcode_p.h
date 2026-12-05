@@ -9,6 +9,7 @@
  * |------------------------------|--------------------|---------------------------------------|
  * | @c FF_OP_NONE                | (none)             | Sentinel — never appears in bytecode. |
  * | @c FF_OP_CALL                | opcode + fn_ptr    | External native escape hatch.         |
+ * | @c FF_OP_CALL_CTX            | opcode + word_ptr  | External native with a context.       |
  * | @c FF_OP_NEST / TNEST        | opcode + word_ptr  | Colon-def invocation / tail call.     |
  * | @c FF_OP_DOES_RUNTIME        | opcode + word_ptr  | DOES>-built word entry.               |
  * | @c FF_OP_CREATE_RUNTIME      | opcode + word_ptr  | CREATE-built word entry.              |
@@ -41,6 +42,7 @@
 #define FF_OPCODES(X) \
     /* --- Structural / control flow --- */ \
     X(CALL,             FN)    /* + fn_ptr — external native word escape hatch. */ \
+    X(CALL_CTX,         WORD)  /* + word_ptr — native with a context (ff_register_ctx()). */ \
     X(NEST,             WORD)  /* + word_ptr — colon-def invocation; pushes return frame. */ \
     X(TNEST,            WORD)  /* + word_ptr — tail-call NEST that replaces caller's frame. */ \
     X(EXIT,             NONE)  /* Pop the return frame and resume; a NULL ip there ends ff_exec. */ \
@@ -314,7 +316,7 @@ typedef enum ff_opcode
  * opcode in ff is `opcode + at most one cell` (see ff_opcode_meta_p.h),
  * and the tail-call peephole in `;` reads data[size - 2] expecting an
  * opcode. A two-operand encoding would put a small integer there and
- * alias FF_OP_NEST (== 1) for a one-input scope.
+ * alias FF_OP_NEST (== 2) for a two-input scope.
  * =================================================================== */
 
 /** @brief Pack a SCOPE_ENTER operand. @p inherit is true for `( ... -- ... )`. */

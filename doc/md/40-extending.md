@@ -45,6 +45,9 @@ library is required.
 > a name the interpreter couldn't read back as that one word (empty, with
 > a space, a number, …) and warns when a name shadows another, as `:`
 > does; `forget` leaves the words it registers in place.
+> `ff_register_ctx()` registers a word whose function also gets a pointer
+> of the host's — one function for many words — and
+> `ff_register_constant()` a constant: see *Words with their own data*.
 >
 > The
 > rest of this chapter uses the lower-level `<ff_p.h>` API, which exposes
@@ -331,6 +334,54 @@ put together, and keep the conversions in the same order. With no
 engine at hand, `FF_TR_LANG(lang, ...)` takes a language code instead.
 A library built with `FF_WITH_TR=OFF` keeps English only, and the
 markers reduce to the English literal.
+
+
+## Words with their own data
+
+A host often has many words that differ only in their data: a word per
+sensor, per setting, per row of a table. Rather than a function apiece,
+register them with a **context**: `ff_register_ctx()` takes an
+`ff_word_ctx_fn` — a function that gets the engine and a pointer — and
+the pointer to give it, the same each time that word runs.
+
+~~~{.c}
+#include <ff.h>
+
+typedef struct sensor sensor_t;
+int sensor_read(const sensor_t *s);
+
+static void read_sensor(ff_t *ff, void *context)
+{
+    ff_push_int(ff, sensor_read((const sensor_t *)context));
+}
+
+/* ... after ff_new(): */
+ff_register_ctx(ff, "temp-in", false, read_sensor, &inside,
+                "( -- n )  Inside temperature");
+ff_register_ctx(ff, "temp-out", false, read_sensor, &outside,
+                "( -- n )  Outside temperature");
+~~~
+
+The context may be NULL; it must stay valid while the word can run. The
+name is checked, and may shadow another, as with `ff_register()`; the
+manual is the same kind of text, and isn't copied. A call to such a word
+compiles to `FF_OP_CALL_CTX` with the word, which holds the function and
+the context; the words `ff_register()` makes keep their `FF_OP_CALL`
+with the function itself and pay nothing for it.
+
+When all a word does is leave a value, register a **constant**:
+`ff_register_constant()` makes the word `constant` would, the value
+narrowed to the cell width on a 32-bit-cell build, as `ff_push_int()`
+narrows it.
+
+~~~{.c}
+ff_register_constant(ff, "k-up", 0x110000, "( -- u )  Up arrow key id");
+~~~
+
+Both are the host's words, as those of `ff_register()` are: `forget`
+leaves them in place and `ff_save()` doesn't write them, so a saved
+program that uses them loads where the host registers them again before
+`ff_load()`. `see` shows a call to either by its name.
 
 
 ## Complete example

@@ -211,6 +211,23 @@ words, numbers, strings, comments, the signatures and inputs of `{`
 scopes — and `ff_lookup()` tells what a word is without marking it
 used.
 
+The host's own words come from `ff_register()`. Words that differ only in
+their data can share a function: `ff_register_ctx()` gives each its
+context, the same pointer every time it runs, and `ff_register_constant()`
+makes a constant. `forget` leaves the host's words in place and `ff_save()`
+doesn't write them:
+
+```c
+static void read_sensor(ff_t *ff, void *context)    /* one function, many words */
+{
+    ff_push_int(ff, sensor_read((const sensor_t *)context));
+}
+
+ff_register_ctx(ff, "temp-in", false, read_sensor, &inside, "( -- n )  Inside temperature");
+ff_register_ctx(ff, "temp-out", false, read_sensor, &outside, "( -- n )  Outside temperature");
+ff_register_constant(ff, "k-up", 0x110000, "( -- u )  Up arrow key id");
+```
+
 
 ## Stack scopes
 

@@ -689,6 +689,168 @@ static void test_native_facilities(void)
     ff_free(ff);
 }
 
+/* Pop @p n integers into @p out, the top of the stack last. */
+static bool pop_ints(ff_t *ff, int64_t *out, int n)
+{
+    for (int i = n; i-- > 0; )
+        if (!ff_pop_int(ff, &out[i]))
+            return false;
+    return true;
+}
+
+/* A word ff_register_constant() made: the host's, as a word `constant`
+   makes it otherwise — interpreted, compiled, executed, shown by `see` and
+   `man` — which `forget` leaves and ff_save() doesn't write, so a text
+   using it loads where the host registers it again. */
+static void test_host_constants(void)
+{
+    ff_platform_t p = { .vprintf = capture_vprintf, .vtracef = note_trace };
+    ff_t *ff = ff_new(&p);
+
+    static const char *const bad[] = { "", "two words", "42", NULL };
+    for (int i = 0; bad[i]; ++i)
+        CHECK(ff_register_constant(ff, bad[i], 1, NULL) == FF_ERR_MALFORMED);
+    CHECK(ff_register_constant(ff, NULL, 1, NULL) == FF_ERR_MALFORMED);
+
+    CHECK(ff_register_constant(ff, "answer", 42, "( -- 42 )  The answer") == FF_OK);
+    CHECK(ff_register_constant(ff, "below", -7, NULL) == FF_OK);
+    CHECK(ff_register_constant(ff, "widest", FF_INT_MAX, NULL) == FF_OK);
+    CHECK(ff_register_constant(ff, "lowest", FF_INT_MIN, NULL) == FF_OK);
+    CHECK(ff_register_constant(ff, "wide", INT64_C(0x100000005), NULL) == FF_OK);
+
+    int64_t v[7] = { 0 };
+    CHECK(ff_eval(ff, ": sum answer below + ;  answer below sum ' answer execute widest lowest "
+                      "wide") == FF_OK);
+    CHECK(pop_ints(ff, v, 7));
+    CHECK(v[0] == 42 && v[1] == -7 && v[2] == 35 && v[3] == 42);
+    CHECK(v[4] == FF_INT_MAX && v[5] == FF_INT_MIN);
+#if FF_32BIT
+    CHECK(v[6] == 5); /* Narrowed to the cell, as ff_push_int() narrows. */
+#else
+    CHECK(v[6] == INT64_C(0x100000005));
+#endif
+
+    const ff_word_t *w = ff_find(ff, "answer");
+    CHECK(w && (w->flags & FF_WORD_HOST) && !(w->flags & FF_WORD_NATIVE)
+          && w->opcode == FF_OP_CONSTANT_RUNTIME && w->heap.size == 1 && w->heap.data[0] == 42);
+    ff_word_info_t info;
+    CHECK(ff_lookup(ff, "below", &info) && (info.flags & FF_WORD_CONSTANT)
+          && (info.flags & FF_WORD_HOST) && info.data_size == sizeof(ff_int_t)
+          && *(const ff_int_t *)info.data == -7);
+
+    reset_output();
+    CHECK(ff_eval(ff, "see answer") == FF_OK);
+    CHECK(strcmp(g_out, "42 constant answer\n") == 0);
+    reset_output();
+    CHECK(ff_eval(ff, "see sum") == FF_OK);
+    CHECK(strstr(g_out, "answer below +") != NULL);
+    reset_output();
+    CHECK(ff_eval(ff, "man answer") == FF_OK);
+    CHECK(strstr(g_out, "The answer") != NULL);
+
+    CHECK(ff_eval(ff, "forget answer") == FF_ERR_FORGET_PROT);
+    CHECK(ff_find(ff, "answer") == w);
+
+    /* A name in use is shadowed, with the warning `:` gives. */
+    g_non_unique = 0;
+    CHECK(ff_register_constant(ff, "below", -8, NULL) == FF_OK);
+    CHECK(g_non_unique == 1);
+    CHECK(ff_eval(ff, "below") == FF_OK && pop_ints(ff, v, 1) && v[0] == -8);
+
+    /* Saved without the host's constants: they come from the host. */
+    CHECK(ff_save(ff, "api_host_constants.ff") == FF_OK);
+    ff_t *fb = ff_new(&p);
+    CHECK(ff_register_constant(fb, "answer", 42, NULL) == FF_OK);
+    CHECK(ff_register_constant(fb, "below", -7, NULL) == FF_OK);
+    CHECK(ff_load(fb, "api_host_constants.ff") == FF_OK);
+    CHECK(ff_eval(fb, "sum") == FF_OK && pop_ints(fb, v, 1) && v[0] == 35);
+    const ff_word_t *wb = ff_find(fb, "answer");
+    CHECK(wb && (wb->flags & FF_WORD_HOST));
+    ff_free(fb);
+    remove("api_host_constants.ff");
+
+    ff_free(ff);
+}
+
+static void nat_ctx_push(ff_t *ff, void *context)
+{
+    ff_push_int(ff, context ? *(const int *)context : -1);
+}
+
+/* Runs Forth code that calls another word with a context, then leaves its
+   own context: each word gets its own, however the calls nest. */
+static void nat_ctx_nest(ff_t *ff, void *context)
+{
+    if (ff_eval(ff, "seven") == FF_OK)
+        ff_push_int(ff, *(const int *)context);
+}
+
+/* Words ff_register_ctx() made: one function serving several words, each
+   with its own context — NULL too — interpreted, compiled, executed,
+   nested, immediate; `see` shows a call to one by its name, `man` its
+   manual; `forget` leaves them and ff_save() doesn't write them. */
+static void test_context_words(void)
+{
+    static int seven = 7;
+    static int eight = 8;
+    ff_platform_t p = { .vprintf = capture_vprintf, .vtracef = note_trace };
+    ff_t *ff = ff_new(&p);
+
+    CHECK(ff_register_ctx(ff, "no-fn", false, NULL, &seven, NULL) == FF_ERR_MALFORMED);
+    CHECK(ff_register_ctx(ff, "two words", false, nat_ctx_push, &seven, NULL)
+          == FF_ERR_MALFORMED);
+    CHECK(ff_register_ctx(ff, NULL, false, nat_ctx_push, &seven, NULL) == FF_ERR_MALFORMED);
+    CHECK(ff_find(ff, "no-fn") == NULL);
+
+    CHECK(ff_register_ctx(ff, "seven", false, nat_ctx_push, &seven, "( -- 7 )  Seven") == FF_OK);
+    CHECK(ff_register_ctx(ff, "eight", false, nat_ctx_push, &eight, NULL) == FF_OK);
+    CHECK(ff_register_ctx(ff, "none", false, nat_ctx_push, NULL, NULL) == FF_OK);
+    CHECK(ff_register_ctx(ff, "nest", false, nat_ctx_nest, &eight, NULL) == FF_OK);
+    CHECK(ff_register_ctx(ff, "now", true, nat_ctx_push, &seven, NULL) == FF_OK);
+
+    int64_t v[8] = { 0 };
+    CHECK(ff_eval(ff, ": both seven eight ;  : deep nest ;  : at-compile now literal ;") == FF_OK);
+    CHECK(ff_eval(ff, "seven none both ' eight execute deep at-compile") == FF_OK);
+    CHECK(pop_ints(ff, v, 8));
+    CHECK(v[0] == 7 && v[1] == -1 && v[2] == 7 && v[3] == 8 && v[4] == 8);
+    CHECK(v[5] == 7 && v[6] == 8 && v[7] == 7);
+
+    const ff_word_t *w = ff_find(ff, "seven");
+    CHECK(w && (w->flags & FF_WORD_HOST) && (w->flags & FF_WORD_NATIVE)
+          && w->opcode == FF_OP_CALL_CTX && w->context == &seven);
+
+    reset_output();
+    CHECK(ff_eval(ff, "see both") == FF_OK);
+    CHECK(strstr(g_out, "seven eight") != NULL);
+    reset_output();
+    CHECK(ff_eval(ff, "see seven") == FF_OK);
+    CHECK(strcmp(g_out, "seven is a native word.\n") == 0);
+    reset_output();
+    CHECK(ff_eval(ff, "man seven") == FF_OK);
+    CHECK(strstr(g_out, "( -- 7 )") != NULL && strstr(g_out, "Seven") != NULL);
+
+    CHECK(ff_eval(ff, "forget seven") == FF_ERR_FORGET_PROT);
+    CHECK(ff_find(ff, "seven") == w);
+
+    /* Saved without the host's words: a text calling them loads where the
+       host registers them again, with contexts of its own. */
+    CHECK(ff_save(ff, "api_context_words.ff") == FF_OK);
+    static int seventy = 70;
+    ff_t *fb = ff_new(&p);
+    CHECK(ff_register_ctx(fb, "seven", false, nat_ctx_push, &seventy, NULL) == FF_OK);
+    CHECK(ff_register_ctx(fb, "eight", false, nat_ctx_push, &eight, NULL) == FF_OK);
+    CHECK(ff_register_ctx(fb, "nest", false, nat_ctx_nest, &eight, NULL) == FF_OK);
+    CHECK(ff_register_ctx(fb, "now", true, nat_ctx_push, &seven, NULL) == FF_OK);
+    CHECK(ff_load(fb, "api_context_words.ff") == FF_OK);
+    CHECK(ff_eval(fb, "both") == FF_OK && pop_ints(fb, v, 2) && v[0] == 70 && v[1] == 8);
+    const ff_word_t *wb = ff_find(fb, "seven");
+    CHECK(wb && (wb->flags & FF_WORD_HOST));
+    ff_free(fb);
+    remove("api_context_words.ff");
+
+    ff_free(ff);
+}
+
 /* The transient string arena only grew, until the memory limit made
    every allocation fail; ff_release_strings() gives it back. */
 static void test_release_strings(void)
@@ -2053,6 +2215,8 @@ int main(void)
     test_real_locale();
     test_register_checks();
     test_native_facilities();
+    test_host_constants();
+    test_context_words();
     test_release_strings();
     test_host_exec();
 #if FF_WITH_FILES

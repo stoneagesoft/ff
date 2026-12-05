@@ -139,6 +139,23 @@ the project follows [Semantic Versioning](https://semver.org/).
   `{` scope its signature and its inputs, which only the innermost
   scope's code uses as words. `ff_lookup()` describes the word a name
   finds without marking it used, as `ff_find()` does (`test_scan`).
+- **`ff_register_ctx()` registers a native word with a context,** a
+  pointer its function (`ff_word_ctx_fn`) gets each time the word runs,
+  so one function serves many words, each with its own data — an object
+  of the host's, a row of a table. A call to such a word compiles to the
+  new opcode `FF_OP_CALL_CTX` with the word, which holds the function
+  and the context; the words `ff_register()` makes keep `FF_OP_CALL`
+  with their function. The context shares its place in the word with
+  the `does>` pointer, which such a word can't have, and the opcode
+  follows from how the word was registered, so a NULL context works.
+  `see` shows a call to it by its name; `forget` leaves it and
+  `ff_save()` doesn't write it, as with `ff_register()`'s words
+  (`test_context_words`).
+- **`ff_register_constant()` registers a constant,** a word that leaves
+  its value as a word `constant` makes does — `FF_OP_CONSTANT_RUNTIME`,
+  the value in its one cell — but the host's: `forget` leaves it and
+  `ff_save()` doesn't write it, so a saved program that uses it loads
+  where the host registers it again (`test_host_constants`).
 - **`ff_save()` saves the dictionary as source,** the counterpart of
   `ff_load()`: every word Forth code defined, oldest first, as source
   that makes it again as it is — colon definitions as `see` prints them,

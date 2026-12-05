@@ -50,6 +50,12 @@ typedef struct ff_word ff_word_t;
 typedef void (*ff_word_fn)(ff_t *ff);
 
 /**
+ * @brief Entry point of a native word with a context
+ *        (ff_register_ctx()): gets the engine and the word's context.
+ */
+typedef void (*ff_word_ctx_fn)(ff_t *ff, void *context);
+
+/**
  * Allocate and initialize a heap-resident ff_word_t.
  *
  * Used for user definitions (`:`, `variable`, `constant`, …) and
@@ -195,9 +201,11 @@ bool ff_word_holds_data(const ff_word_t *w);
 
 /**
  * Retrieve the native function pointer of an external native word
- * (@ref ff_word::fn); NULL unless `(w->flags & FF_WORD_NATIVE)`.
+ * (@ref ff_word::fn); NULL unless `(w->flags & FF_WORD_NATIVE)`. A native
+ * with a context (opcode FF_OP_CALL_CTX) has ff_word::ctx_fn instead,
+ * which shares the field.
  *
- * @param w Word with FF_WORD_NATIVE set.
+ * @param w Word with FF_WORD_NATIVE set and opcode FF_OP_NONE.
  * @return Function pointer dispatched by FF_OP_CALL.
  */
 ff_word_fn ff_word_native_fn(const ff_word_t *w);
@@ -235,11 +243,22 @@ struct ff_word
     ff_opcode_t opcode;         /**< Engine opcode driving execution; FF_OP_NONE = no opcode. Set via
                                      ff_word_set_opcode(). */
     ff_word_flags_t flags;      /**< OR of FF_WORD_* flags. */
-    ff_word_fn fn;              /**< External native's C function (FF_WORD_NATIVE), else NULL. */
+    union
+    {
+        ff_word_fn fn;          /**< External native's C function (FF_WORD_NATIVE), else NULL. */
+        ff_word_ctx_fn ctx_fn;  /**< Instead, for a native with a context (opcode FF_OP_CALL_CTX):
+                                     its C function, which gets @ref context. */
+    };
     ff_int_t stub[3];           /**< Executable form: the word's call sequence, then EXIT. ff_exec()
                                      and `execute` run the word by entering this under a return frame,
                                      so neither builds code on the fly or recurses in C. */
-    ff_int_t *does;             /**< DOES> clause IP (NULL if none). */
+    union
+    {
+        ff_int_t *does;         /**< DOES> clause IP (NULL if none). */
+        void *context;          /**< Instead, for a native with a context (opcode FF_OP_CALL_CTX):
+                                     what @ref ctx_fn gets. Such a word has no DOES> clause:
+                                     does> and does-from take only words create made. */
+    };
     ff_heap_t heap;             /**< Compiled bytecode (colon-defs) or data (create & co.). */
     ff_sig_t *sigs;             /**< Scope signatures by bytecode offset, for `see`; NULL if none. */
     size_t sigs_len;            /**< Count of @ref sigs. */

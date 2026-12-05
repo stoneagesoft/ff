@@ -376,9 +376,15 @@ struct ff_word
     char             *name;        /* null-terminated; strdup'd or aliased literal */
     ff_opcode_t       opcode;      /* assigned opcode, or FF_OP_NONE */
     ff_word_flags_t   flags;       /* IMMEDIATE, USED, HIDDEN, STATIC, NATIVE */
-    ff_word_fn        fn;          /* external native's C function, else NULL */
+    union {
+        ff_word_fn     fn;         /* external native's C function, else NULL */
+        ff_word_ctx_fn ctx_fn;     /* or a native-with-context's (FF_OP_CALL_CTX) */
+    };
     ff_int_t          stub[3];     /* executable form: call sequence, then EXIT */
-    ff_int_t         *does;        /* DOES> clause start (NULL if none) */
+    union {
+        ff_int_t      *does;       /* DOES> clause start (NULL if none) */
+        void          *context;    /* or what a native-with-context's ctx_fn gets */
+    };
     ff_heap_t         heap;        /* compiled body, or the data of create & co. */
     ff_sig_t         *sigs;        /* scope signatures by bytecode offset (see); NULL if none */
     size_t            sigs_len;    /* count of sigs */
@@ -401,6 +407,17 @@ Every word is dispatched through its `opcode`:
   empty. A compiled caller emits the two-cell sequence `FF_OP_CALL`,
   `fn`.
 
+- **External native words with a context** (`ff_register_ctx()`) carry
+  `opcode = FF_OP_CALL_CTX`, the `FF_WORD_NATIVE` flag, their
+  `void (*)(ff_t *, void *)` function in `ctx_fn` and the pointer it
+  gets in `context`. A call can't carry both, so a compiled caller emits
+  `FF_OP_CALL_CTX`, the word — the layout of the runtimes below — and
+  the dispatch reads both from it. The opcode follows from how the word
+  was registered, not from its context, which may be NULL. `ctx_fn`
+  shares its place with `fn`, and `context` with `does`: `does>` and
+  `does-from` take only words `create` made, so such a word has no
+  DOES> clause, and its entry is no bigger.
+
 - **Colon-definitions** carry `FF_OP_NEST` (or `FF_OP_TNEST` after
   tail-call peephole optimisation) and a real bytecode body in `heap`.
 
@@ -411,9 +428,16 @@ Every word is dispatched through its `opcode`:
 
 `flags` carries OR-able bits including `FF_WORD_IMMEDIATE` (compile-
 time word), `FF_WORD_USED` (set on lookup; reported by `wordsunused`),
-`FF_WORD_HIDDEN` (omit from `words` listing), `FF_WORD_NATIVE` (call
-through `fn`), and `FF_WORD_STATIC` (struct + name belong to
+`FF_WORD_HIDDEN` (omit from `words` listing), `FF_WORD_NATIVE` (a C
+function: called through `fn`, or through `ctx_fn` for
+`FF_OP_CALL_CTX`), and `FF_WORD_STATIC` (struct + name belong to
 the dict's static pool — `ff_word_free` skips the alloc).
+
+A **host constant** (`ff_register_constant()`) is a word `constant`
+would make — `FF_OP_CONSTANT_RUNTIME`, the value in the one cell of its
+heap — that the host made: it carries `FF_WORD_HOST`, as the words
+`ff_register()` and `ff_register_ctx()` make do, so `forget` leaves it
+and `ff_save()` doesn't write it. It is no native: no `FF_WORD_NATIVE`.
 
 
 ## Heap and compilation
@@ -481,7 +505,8 @@ This decision shapes several other parts of the engine:
   single cell = `w->opcode`.
 - **Opcode that takes a `ff_word_t *` operand** — `FF_OP_NEST`,
   `FF_OP_TNEST`, `FF_OP_DOES_RUNTIME`, `FF_OP_CREATE_RUNTIME`,
-  `FF_OP_CONSTANT_RUNTIME`, `FF_OP_ARRAY_RUNTIME`: two cells —
+  `FF_OP_CONSTANT_RUNTIME`, `FF_OP_ARRAY_RUNTIME`, and
+  `FF_OP_CALL_CTX` of a native with a context: two cells —
   `w->opcode`, `(ff_int_t)(intptr_t)w`.
 - **External native (`FF_OP_NONE`, `FF_WORD_NATIVE`)**: two cells —
   `FF_OP_CALL`, `(ff_int_t)(intptr_t)ff_word_native_fn(w)`.
@@ -626,7 +651,7 @@ opcode after the word registered for it.
 
 | Group | Examples |
 |---|---|
-| Structural | `FF_OP_CALL`, `FF_OP_NEST`, `FF_OP_TNEST`, `FF_OP_EXIT`, `FF_OP_BRANCH`, `FF_OP_QBRANCH` |
+| Structural | `FF_OP_CALL`, `FF_OP_CALL_CTX`, `FF_OP_NEST`, `FF_OP_TNEST`, `FF_OP_EXIT`, `FF_OP_BRANCH`, `FF_OP_QBRANCH` |
 | Literals | `FF_OP_LIT`, `FF_OP_LIT0`, `FF_OP_LIT1`, `FF_OP_LITM1`, `FF_OP_LITADD`, `FF_OP_LITSUB`, `FF_OP_FLIT`, `FF_OP_STRLIT`, and the string runtimes `FF_OP_PRINT_STR` (`."`) and `FF_OP_ABORTQ_RUNTIME` (`abort"`) |
 | Defining-word runtimes | `FF_OP_CREATE_RUNTIME`, `FF_OP_DOES_RUNTIME`, `FF_OP_CONSTANT_RUNTIME`, `FF_OP_ARRAY_RUNTIME`, `FF_OP_DEFER_RUNTIME`, `FF_OP_VAR_FETCH`/`VAR_STORE`/`VAR_PLUS_STORE` (peephole) |
 | Stack manipulation | `FF_OP_DUP`, `FF_OP_DROP`, `FF_OP_SWAP`, `FF_OP_OVER`, `FF_OP_NIP`, `FF_OP_TUCK`, `FF_OP_ROT`, `FF_OP_NROT`, `FF_OP_PICK`, `FF_OP_ROLL`, `FF_OP_DEPTH`, `FF_OP_CLEAR`, `FF_OP_TO_R`, `FF_OP_FROM_R`, `FF_OP_FETCH_R` |
@@ -649,8 +674,9 @@ opcode after the word registered for it.
 
 `FF_OP_NONE = -1` is the sentinel used by external native words; it
 never appears in compiled bytecode (the compiler emits `FF_OP_CALL`
-plus the function pointer instead). `FF_OP_COUNT` is kept last as the
-table size.
+plus the function pointer instead). A native with a context has the
+real opcode `FF_OP_CALL_CTX`, with the word as its operand.
+`FF_OP_COUNT` is kept last as the table size.
 
 Specialised literal opcodes (`FF_OP_LIT0`/`LIT1`/`LITM1` push 0/1/-1
 without an inline operand; `FF_OP_LITADD`/`LITSUB` fold a `LIT n ADD`
@@ -669,8 +695,9 @@ Every word carries a tiny executable form of itself, its *stub*
 (`ff_word_t::stub`): the call sequence the compiler would emit for it,
 followed by `FF_OP_EXIT` — `[NEST w EXIT]` for a colon definition,
 `[DUP EXIT EXIT]` for a primitive, `[CALL fn EXIT]` for an external
-native. The stub is built when the word is created and rebuilt whenever
-its opcode changes (`ff_word_set_opcode`). To start a word, `ff_exec`
+native, `[CALL_CTX w EXIT]` for one with a context. The stub is built
+when the word is created and rebuilt whenever its opcode changes
+(`ff_word_set_opcode`). To start a word, `ff_exec`
 pushes a return frame whose saved `ip` is `NULL` and points `ip` at the
 stub; the stub's final `EXIT` pops that frame and ends the run:
 
@@ -702,6 +729,17 @@ bool ff_exec(ff_t *ff, ff_word_t *w)
                 _FF_RESTORE();
             }
             _FF_CHECK_THROWN();         /* the native raised an error */
+            if (!ip) goto done;
+            break;
+
+        case FF_OP_CALL_CTX:            /* a native with a context: the word holds both */
+            {
+                const ff_word_t *nw = (const ff_word_t *)(intptr_t)*ip++;
+                _FF_SYNC();
+                nw->ctx_fn(ff, nw->context);
+                _FF_RESTORE();
+            }
+            _FF_CHECK_THROWN();
             if (!ip) goto done;
             break;
 
@@ -899,7 +937,8 @@ deferred word calling it says so in a comment. An address in a colon
 definition's code — a string literal's — or in a transient string
 prints as the number it is. A call to a host's word carries its C
 function, not the word: `see` finds the native word with that
-function (`see_native`).
+function (`see_native`). A call to a native with a context carries the
+word itself (`FF_OP_CALL_CTX`), so `see` prints its name directly.
 
 ### Saving the dictionary
 

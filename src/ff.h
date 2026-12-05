@@ -471,6 +471,56 @@ typedef struct ff_native_word
 ff_error_t ff_register(ff_t *ff, const ff_native_word_t *words);
 
 /**
+ * @brief A native word that also gets the context the host registered it
+ *        with (ff_register_ctx()).
+ *
+ * @param ff      Engine instance.
+ * @param context The pointer ff_register_ctx() was given for the word.
+ */
+typedef void (*ff_word_ctx_fn)(ff_t *ff, void *context);
+
+/**
+ * Register one native word whose function gets a context — the pointer
+ * given here, the same each time the word runs. So one function serves
+ * many words, each with its own data: an object of the host's, a row of a
+ * table. A word of ff_register()'s would need a function apiece.
+ *
+ * The name is checked, and shadows another, as ff_register()'s are;
+ * `forget` leaves the word in place, ff_save() doesn't write it, and `see`
+ * shows a call to it by its name.
+ *
+ * @param ff        Engine instance.
+ * @param name      Forth name; copied.
+ * @param immediate true for a compile-time (immediate) word.
+ * @param fn        Implementation.
+ * @param context   What @p fn gets; may be NULL. It must stay valid while
+ *                  the word can run.
+ * @param manual    Help text, as ff_native_word_t::manual; may be NULL.
+ *                  Not copied: it must outlive the engine.
+ * @return FF_OK; FF_ERR_MALFORMED for a name the interpreter can't read
+ *         or no function (ff_strerror() says which), or FF_ERR_OOM.
+ */
+ff_error_t ff_register_ctx(ff_t *ff, const char *name, bool immediate, ff_word_ctx_fn fn,
+                           void *context, const char *manual);
+
+/**
+ * Register a constant: a word that leaves @p value, as a word `constant`
+ * makes does, but the host's — `forget` leaves it in place and ff_save()
+ * doesn't write it. The name is checked, and shadows another, as
+ * ff_register()'s are.
+ *
+ * @param ff     Engine instance.
+ * @param name   Forth name; copied.
+ * @param value  The value; narrowed to the cell width on a 32-bit-cell
+ *               build (FF_32BIT), as ff_push_int() narrows it.
+ * @param manual Help text, as ff_native_word_t::manual; may be NULL. Not
+ *               copied: it must outlive the engine.
+ * @return FF_OK; FF_ERR_MALFORMED for a name the interpreter can't read
+ *         (ff_strerror() says so), or FF_ERR_OOM.
+ */
+ff_error_t ff_register_constant(ff_t *ff, const char *name, int64_t value, const char *manual);
+
+/**
  * @return The ff_platform::context the engine was created with: a native
  *         word's way to the host's own data.
  * @param ff Engine instance.

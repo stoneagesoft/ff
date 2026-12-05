@@ -170,33 +170,125 @@ static bool ff_name_readable(const char *name)
         && name[pos] == '\0';
 }
 
+/**
+ * Refuse to register a native word that has no function.
+ *
+ * @param ff   Engine.
+ * @param name The word's name.
+ * @return FF_ERR_MALFORMED, with the error raised.
+ */
+static ff_error_t ff_host_no_function(ff_t *ff, const char *name)
+{
+    return FF_ERR_CODE(ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
+        FF_TR(ff, FF_TR_EN("Can't register '%s': no function."),
+                  FF_TR_RU("Нельзя зарегистрировать «%s»: нет функции.")),
+        name ? name : ""));
+}
+
+/**
+ * Check a name the host registers a word under: one the interpreter reads
+ * back as that one word. A name another word has is warned about, as `:`
+ * warns, and the new word shadows the other.
+ *
+ * @param ff   Engine.
+ * @param name Proposed name; NULL is refused.
+ * @return FF_OK, or FF_ERR_MALFORMED with the error raised.
+ */
+static ff_error_t ff_host_name_check(ff_t *ff, const char *name)
+{
+    if (!name || !ff_name_readable(name))
+        return FF_ERR_CODE(ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
+            FF_TR(ff, FF_TR_EN("Can't register '%s': not a name the interpreter can read."),
+                      FF_TR_RU("Нельзя зарегистрировать «%s»: интерпретатор не прочтёт "
+                               "такое имя.")),
+            name ? name : ""));
+    if (ff_dict_lookup(&ff->dict, name))
+        ff_warn_not_unique(ff, name);
+    return FF_OK;
+}
+
+/**
+ * Add a word the host registers to the dictionary, marked as the host's:
+ * `forget` leaves it, ff_save() doesn't write it.
+ *
+ * @param ff Engine.
+ * @param w  The word, or NULL if making it ran out of memory.
+ * @return FF_OK, or FF_ERR_OOM.
+ */
+static ff_error_t ff_host_append(ff_t *ff, ff_word_t *w)
+{
+    ff_word_t *nw = ff_dict_append(&ff->dict, w);
+    if (!nw)
+        return FF_ERR_OOM;
+    nw->flags |= FF_WORD_HOST;
+    return FF_OK;
+}
+
 /** @copydoc ff_register */
 ff_error_t ff_register(ff_t *ff, const ff_native_word_t *words)
 {
     for (const ff_native_word_t *w = words; w && w->name; ++w)
     {
         if (!w->fn)
-            return FF_ERR_CODE(ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
-                FF_TR(ff, FF_TR_EN("Can't register '%s': no function."),
-                          FF_TR_RU("Нельзя зарегистрировать «%s»: нет функции.")),
-                w->name));
-        if (!ff_name_readable(w->name))
-            return FF_ERR_CODE(ff_tracef(ff, FF_SEV_ERROR | FF_ERR_MALFORMED,
-                FF_TR(ff, FF_TR_EN("Can't register '%s': not a name the interpreter can read."),
-                          FF_TR_RU("Нельзя зарегистрировать «%s»: интерпретатор не прочтёт "
-                                   "такое имя.")),
-                w->name));
-        if (ff_dict_lookup(&ff->dict, w->name))
-            ff_warn_not_unique(ff, w->name);
-        ff_word_t *nw = ff_dict_append(&ff->dict,
-                                       w->immediate
-                                           ? ff_im_word_new(w->name, w->fn, FF_OP_NONE, w->manual)
-                                           : ff_word_new(w->name, w->fn, FF_OP_NONE, w->manual));
-        if (!nw)
-            return FF_ERR_OOM;
-        nw->flags |= FF_WORD_HOST;
+            return ff_host_no_function(ff, w->name);
+        ff_error_t e = ff_host_name_check(ff, w->name);
+        if (e != FF_OK)
+            return e;
+        e = ff_host_append(ff, w->immediate
+                                   ? ff_im_word_new(w->name, w->fn, FF_OP_NONE, w->manual)
+                                   : ff_word_new(w->name, w->fn, FF_OP_NONE, w->manual));
+        if (e != FF_OK)
+            return e;
     }
     return FF_OK;
+}
+
+/** @copydoc ff_register_ctx */
+ff_error_t ff_register_ctx(ff_t *ff, const char *name, bool immediate, ff_word_ctx_fn fn,
+                           void *context, const char *manual)
+{
+    if (!fn)
+        return ff_host_no_function(ff, name);
+    const ff_error_t e = ff_host_name_check(ff, name);
+    if (e != FF_OK)
+        return e;
+
+    /* The word runs through FF_OP_CALL_CTX: a call to it carries the
+       word, which holds the function and the context it gets. Which
+       opcode it runs through depends on how it was registered, not on
+       its context: a NULL context is a context too. */
+    ff_word_t *w = immediate ? ff_im_word_new(name, NULL, FF_OP_CALL_CTX, manual)
+                             : ff_word_new(name, NULL, FF_OP_CALL_CTX, manual);
+    if (w)
+    {
+        w->ctx_fn = fn;
+        w->context = context;
+        w->flags |= FF_WORD_NATIVE;
+    }
+    return ff_host_append(ff, w);
+}
+
+/** @copydoc ff_register_constant */
+ff_error_t ff_register_constant(ff_t *ff, const char *name, int64_t value, const char *manual)
+{
+    const ff_error_t e = ff_host_name_check(ff, name);
+    if (e != FF_OK)
+        return e;
+
+    /* The word `constant` makes: FF_OP_CONSTANT_RUNTIME, the value in the
+       one cell of its heap. */
+    ff_word_t *w = ff_word_new(name, NULL, FF_OP_CONSTANT_RUNTIME, manual);
+    if (w)
+    {
+        ff_heap_compile_int(&w->heap, (ff_int_t)value);
+        ff_heap_trim(&w->heap);
+        if (w->heap.size != 1)
+        {
+            ff_word_free(w);
+            w = NULL;
+        }
+    }
+    return ff_host_append(ff, w);
 }
 
 /** @copydoc ff_context */
@@ -2725,6 +2817,20 @@ bool ff_exec(ff_t *ff, ff_word_t *w)
                    that called it, as any other error does. */
                 _FF_CHECK_THROWN();
                 /* Anything the native ran hands ff->ip back (entry_ip). */
+                assert(ip);
+                _FF_NEXT();
+
+            /* External C word with a context (ff_register_ctx()): the
+               operand is the word, which holds the function and the
+               context it gets; otherwise as FF_OP_CALL. */
+            case FF_OP_CALL_CTX:
+                {
+                    const ff_word_t *nw = (const ff_word_t *)(intptr_t)*ip++;
+                    _FF_SYNC();
+                    nw->ctx_fn(ff, nw->context);
+                    _FF_RESTORE();
+                }
+                _FF_CHECK_THROWN();
                 assert(ip);
                 _FF_NEXT();
 
