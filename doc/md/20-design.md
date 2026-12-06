@@ -2102,15 +2102,11 @@ string that names no language at all ("rus") is refused with NULL and
 changes nothing. Engines share nothing but the built-in tables, which
 are read-only, so engines in different languages run side by side.
 
-Forth code has the same in three words: `lang@ ( -- s )` leaves the
-language's code — a copy in the string arena, which `type` takes in a
-safe build and which outlives a later switch, so `lang@ >r … r> lang!`
-restores it; `lang! ( s -- )` sets it, -24 for a string that names no
-language; and `.langs` lists the languages ff has, marking the one in
-effect. A host learns the same list from `ff_tr_langs()` and each
-language's name from `ff_tr_lang_name()`. Since a program can switch the
-language, `ff_strerror()` may come back in another one than the host
-set; a host that needs it fixed sets it again after each call.
+Forth has no words for the language: how a program's user picks it — a
+setting kept across restarts, a command-line option, the locale — is
+the host's to decide, and the host gives Forth code words for it if it
+wants to. A host learns the languages ff has from `ff_tr_langs()` and
+each language's name from `ff_tr_lang_name()`.
 
 The library never reads the environment. `ffsh` picks the language at
 start-up the way gettext picks a program's: the locale of messages
@@ -2119,8 +2115,7 @@ language of `$LANGUAGE` that ff has texts in — except under the C or
 POSIX locale, where `$LANGUAGE` is ignored, so that a script run with
 `LC_ALL=C` gets English. On Windows it takes the first of the user's
 display languages that ff has. `ff_tr_lang_of()` tells which languages
-those are. From then on ffsh's own texts follow the engine's language,
-`lang!` included.
+those are. From then on ffsh's own texts follow the engine's language.
 
 ### Writing translated texts
 

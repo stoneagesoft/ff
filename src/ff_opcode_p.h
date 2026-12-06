@@ -284,11 +284,7 @@
     X(MAN,              NONE)  /* Print manual entry for next-token word. */ \
     X(DUMP_WORD,        NONE)  /* Print raw heap of next-token word. */ \
     X(SEE,              NONE)  /* Decompile next-token word back to Forth syntax. */ \
-    X(NTH_WORD,         NONE)  /* ( n -- xt ) — the n-th word the file being loaded defined. */ \
-    /* --- Language of the texts --- */ \
-    X(LANG_FETCH,       NONE)  /* Push a copy of the engine's language code (lang@). */ \
-    X(LANG_STORE,       NONE)  /* Set the engine's language from a string (lang!). */ \
-    X(DOT_LANGS,        NONE)  /* List the languages ff has texts in (.langs). */
+    X(NTH_WORD,         NONE)  /* ( n -- xt ) — the n-th word the file being loaded defined. */
 
 /**
  * @enum ff_opcode

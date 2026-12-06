@@ -68,8 +68,8 @@ static ff_t * volatile g_ff = NULL;
    to the engine, and used for ffsh's texts until the engine exists. */
 static const char *g_lang = "en";
 
-/* The language for ffsh's own texts: the engine's — which `lang!` can
-   change — once there is one. */
+/* The language for ffsh's own texts: the engine's — which ff_set_lang()
+   can change — once there is one. */
 #define FFSH_LANG()  (g_ff ? ff_lang(g_ff) : g_lang)
 
 #if FF_WITH_TR

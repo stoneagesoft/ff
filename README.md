@@ -74,8 +74,8 @@ host-supplied native words.
   watchdog. Allocation failures raise errors instead of crashing.
 - **Messages and manuals in Russian too.** Every engine shows its error
   messages, warnings and `man` entries in the language its host sets —
-  English or Russian — and can switch at any time, from Forth too
-  (`"ru" lang!`, `lang@`, `.langs`); `ffsh` follows the user's locale. A
+  English or Russian — and the host can switch it at any time
+  (`ff_set_lang()`); `ffsh` follows the user's locale. A
   host's own words can carry translated manuals the same way. A build
   without translations (`FF_WITH_TR=OFF`) is English-only and carries
   none of it.

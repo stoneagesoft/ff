@@ -1052,7 +1052,7 @@ static void *fort_malloc_limited(size_t size)
 static void test_table_oom(void)
 {
     static const char *const SOURCES[] = { "1 2 3 .s", "man dup", "man unused", "dump-word dup" };
-    static const char *const LANGS[] = { "\"en\" lang!", "\"ru\" lang!" };
+    static const char *const LANGS[] = { "en", "ru" };
 
     ff_t *ff = new_engine(1000000);
     CHECK(ff_eval(ff, ": clear  begin depth while drop repeat ;") == FF_OK);
@@ -1060,7 +1060,7 @@ static void test_table_oom(void)
     {
         const size_t i = k % (sizeof(SOURCES) / sizeof(SOURCES[0]));
         if (i == 0)
-            CHECK(ff_eval(ff, LANGS[k / (sizeof(SOURCES) / sizeof(SOURCES[0]))]) == FF_OK);
+            CHECK(ff_set_lang(ff, LANGS[k / (sizeof(SOURCES) / sizeof(SOURCES[0]))]) != NULL);
         bool printed = false;
         for (int n = 0; n < 100000 && !printed; ++n)
         {
@@ -2119,22 +2119,14 @@ static void test_translations(void)
     ff_set_lang(ff, "ru");
     CHECK(strcmp(ff_set_lang(ff, NULL), "en") == 0);
 
-    /* The same from Forth: lang@ leaves a copy, which `type` takes in a
-       safe build too; lang! of a name that names no language is -24 and
-       changes nothing; .langs marks the language in effect. */
-    reset_output();
-    CHECK(ff_eval(ff, "lang@ type  \"ru_RU.UTF-8\" lang!  lang@ type") == FF_OK);
-    CHECK(strcmp(g_out, "enru") == 0);
-    reset_output();
-    CHECK(ff_eval(ff, "\"rus\" ' lang! catch . drop  lang@ type") == FF_OK);
-    CHECK(strcmp(g_out, "-24ru") == 0);
-    reset_output();
-    CHECK(ff_eval(ff, ".langs") == FF_OK);
-    CHECK(strcmp(g_out, "  en  English\n* ru  Русский\n") == 0);
-    CHECK(ff_eval(ff, "\"de\" lang!") == FF_OK);
-    CHECK(strcmp(ff_lang(ff), "en") == 0);
-    CHECK(ff_eval(ff, "lang!") == FF_ERR_STACK_UNDER);
-    CHECK(strcmp(ff_strerror(ff), "Stack underflow: 1 item(s) expected.") == 0);
+    /* What a host lists as the languages, as Forth has no words for them:
+       ff_tr_langs() and the name of each in itself. */
+    const char *const *langs = ff_tr_langs();
+    CHECK(langs[0] && strcmp(langs[0], "en") == 0
+          && strcmp(ff_tr_lang_name(langs[0]), "English") == 0);
+    CHECK(langs[1] && strcmp(langs[1], "ru") == 0
+          && strcmp(ff_tr_lang_name(langs[1]), "Русский") == 0);
+    CHECK(langs[1] && !langs[2]);
 
     /* A host's native word with a translated manual. */
     static const ff_native_word_t words[] =
@@ -2178,9 +2170,7 @@ static void test_translations(void)
     CHECK(ff_tr_lang_of("ru") == NULL);
     CHECK(ff_tr_lang_of("en_US") && strcmp(ff_tr_lang_of("en_US"), "en") == 0);
     CHECK(strcmp(ff_tr_langs()[0], "en") == 0 && ff_tr_langs()[1] == NULL);
-    reset_output();
-    CHECK(ff_eval(ff, "\"ru\" lang!  lang@ type cr .langs") == FF_OK);
-    CHECK(strcmp(g_out, "en\n* en  English\n") == 0);
+    CHECK(strcmp(ff_tr_lang_name("en"), "English") == 0);
     (void) utf8_valid;
 #endif
     ff_free(ff);

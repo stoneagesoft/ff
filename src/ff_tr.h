@@ -189,7 +189,7 @@ size_t ff_tr_copy(const char *lang, const char *text, char *buf, size_t size);
 /**
  * @return The language engine @p ff shows its texts in: the two-letter
  *         code of one of ff_tr_langs(), "en" unless set (always "en" when
- *         FF_WITH_TR is off). Owned by the engine. `lang@` in Forth.
+ *         FF_WITH_TR is off). Owned by the engine.
  * @param ff Engine instance.
  */
 const char *ff_lang(const ff_t *ff);
@@ -199,7 +199,7 @@ const char *ff_lang(const ff_t *ff);
  * — messages raised and `man` entries shown after the call. What is set
  * is the language in effect: the one @p lang names if ff has texts in it,
  * else English. Safe while a native word runs; not from another thread or
- * a signal handler. `lang!` in Forth.
+ * a signal handler.
  *
  * @param ff   Engine instance.
  * @param lang A two-letter ISO 639-1 code or a locale name that starts
@@ -227,7 +227,6 @@ const char *ff_tr_lang_of(const char *locale);
  * @return The languages ff has texts in, for a host's language menu: a
  *         NULL-terminated array of their codes, English first ({"en",
  *         "ru", NULL}; {"en", NULL} when FF_WITH_TR is off). Static.
- *         `.langs` in Forth lists them.
  */
 const char *const *ff_tr_langs(void);
 
