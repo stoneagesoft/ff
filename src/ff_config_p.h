@@ -193,16 +193,15 @@
 
 /**
  * @def FF_VT_COLORS
- * @brief Compile-time switch: render Markdown output (man pages,
- *        diagnostics) with ANSI escape codes for colour and
- *        emphasis instead of plain UTF-8 text.
+ * @brief Compile-time switch: print `man` entries with ANSI escape
+ *        codes — headings and names bold, placeholders underlined, code
+ *        cyan — instead of plain UTF-8 text.
  *
- * The two render functions in @ref ff_md.h are always available
- * regardless; this flag picks which one engine-internal callers
- * (`ff_print_manual` and similar) reach for by default. Define
- * (set to 1) for desktop / interactive embeddings; leave undefined
- * for log files, network output, or terminals that don't speak
- * ANSI.
+ * The renderer in @ref ff_md.h styles text or not as each call asks;
+ * this flag says what ff_print_manual() asks for. Define (set to 1, or
+ * CMake `-DFF_VT_COLORS=ON`) for desktop / interactive embeddings; leave
+ * undefined for log files, network output, or terminals that don't
+ * speak ANSI.
  */
 #if !defined(FF_VT_COLORS)
 #  define FF_VT_COLORS 0

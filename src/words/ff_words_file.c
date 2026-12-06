@@ -36,33 +36,21 @@ const ff_word_def_t FF_FILE_WORDS[] =
                "Хост может выполнять команды по-своему или не выполнять вовсе.")),
 #endif
 #if FF_WITH_FILES
-    _FF_W("stdin", FF_OP_STDIN, "( -- stream )",
+    _FF_W("stdin", FF_OP_STDIN, "( -- stream )" FF_SEE_ALSO("stdout stderr"),
       FF_TR_EN("stdin file stream\n"
-               "*stdin* file stream is left on the top of the stack.\n"
-               "\n"
-               "See also: **stdout**, **stderr**"),
+               "*stdin* file stream is left on the top of the stack."),
       FF_TR_RU("Файловый поток stdin\n"
-               "Оставляет на вершине стека файловый поток *stdin*.\n"
-               "\n"
-               "См. также: **stdout**, **stderr**")),
-    _FF_W("stdout", FF_OP_STDOUT, "( -- fd )",
+               "Оставляет на вершине стека файловый поток *stdin*.")),
+    _FF_W("stdout", FF_OP_STDOUT, "( -- fd )" FF_SEE_ALSO("stdin stderr"),
       FF_TR_EN("stdout file stream\n"
-               "*stdout* file stream is left on the top of the stack.\n"
-               "\n"
-               "See also: **stdin**, **stderr**"),
+               "*stdout* file stream is left on the top of the stack."),
       FF_TR_RU("Файловый поток stdout\n"
-               "Оставляет на вершине стека файловый поток *stdout*.\n"
-               "\n"
-               "См. также: **stdin**, **stderr**")),
-    _FF_W("stderr", FF_OP_STDERR, "( -- fd )",
+               "Оставляет на вершине стека файловый поток *stdout*.")),
+    _FF_W("stderr", FF_OP_STDERR, "( -- fd )" FF_SEE_ALSO("stdin stdout"),
       FF_TR_EN("stderr file stream\n"
-               "*stderr* file stream is left on the top of the stack.\n"
-               "\n"
-               "See also: **stdin**, **stdout**"),
+               "*stderr* file stream is left on the top of the stack."),
       FF_TR_RU("Файловый поток stderr\n"
-               "Оставляет на вершине стека файловый поток *stderr*.\n"
-               "\n"
-               "См. также: **stdin**, **stdout**")),
+               "Оставляет на вершине стека файловый поток *stderr*.")),
     _FF_W("fopen", FF_OP_FOPEN, "( mode path -- stream )",
       FF_TR_EN("Open file\n"
                "Opens a file indicated by *path* and returns a file\n"
@@ -147,28 +135,20 @@ const ff_word_def_t FF_FILE_WORDS[] =
       FF_TR_RU("Константа SEEK_END\n"
                "Оставляет на стеке константу *SEEK_END*.")),
 #endif
-    _FF_W("ERRNO", FF_OP_ERRNO, "( -- errno )",
+    _FF_W("ERRNO", FF_OP_ERRNO, "( -- errno )" FF_SEE_ALSO("strerror"),
       FF_TR_EN("C standard library error\n"
                "Several C standard library functions indicate errors by writing positive\n"
                "integers to *errno* C variable. This constant gives a read-only access to\n"
-               "that variable.\n"
-               "\n"
-               "See also: **strerror**"),
+               "that variable."),
       FF_TR_RU("Ошибка стандартной библиотеки C\n"
                "Ряд функций стандартной библиотеки C сообщает об ошибках, записывая\n"
                "положительные целые числа в переменную C *errno*. Эта константа даёт\n"
-               "доступ к этой переменной только для чтения.\n"
-               "\n"
-               "См. также: **strerror**")),
-    _FF_W("strerror", FF_OP_STRERROR, "( errnum -- s )",
+               "доступ к этой переменной только для чтения.")),
+    _FF_W("strerror", FF_OP_STRERROR, "( errnum -- s )" FF_SEE_ALSO("ERRNO"),
       FF_TR_EN("Textual error description\n"
-               "Returns a pointer to the textual description of the system error code *errnum*.\n"
-               "\n"
-               "See also: **errno**"),
+               "Returns a pointer to the textual description of the system error code *errnum*."),
       FF_TR_RU("Текстовое описание ошибки\n"
-               "Возвращает указатель на текстовое описание системного кода ошибки *errnum*.\n"
-               "\n"
-               "См. также: **errno**")),
+               "Возвращает указатель на текстовое описание системного кода ошибки *errnum*.")),
     FF_WEND
 };
 

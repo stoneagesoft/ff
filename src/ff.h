@@ -440,11 +440,34 @@ typedef struct ff_native_word
                                  every language in one string (see FF_TR_JOIN in ff_tr.h). */
 } ff_native_word_t;
 
+/** @brief The byte FF_SEE_ALSO() marks its list with (ASCII US). */
+#define FF_SEE_SEP '\x1f'
+
+/**
+ * @brief The words a manual refers its reader to, which `man` lists
+ *        under SEE ALSO: @p list, a string literal of their names
+ *        separated by spaces, put after the stack effect.
+ *
+ * ~~~{.c}
+ * FF_NATIVE("square", square,
+ *           "( n -- n*n )" FF_SEE_ALSO("cube sqrt") "  "
+ *           FF_TR_EN("Square\nSquares *n*."), FF_TR_RU("Квадрат\nВозводит *n* в квадрат."))
+ * ~~~
+ */
+#define FF_SEE_ALSO(list)  "\x1f" list
+
 /**
  * @brief Table row for an ordinary native word. The manual is one text
  *        or NULL, or its translations, 1 to FF_TR_MAX of them, each
  *        marked: `FF_TR_EN("( n -- n*n )  Square"), FF_TR_RU("…")`.
  *        `man` shows the engine's language (ff_set_lang()).
+ *
+ * A manual's first line is the word's stack effect — after a parse
+ * marker for a word that reads a name (`w`) or a string (`s`) — then,
+ * after two spaces, its title; the rest is the description, in
+ * Markdown. Text before the first translation is the same in every
+ * language, so the stack effect, and the words FF_SEE_ALSO() lists, can
+ * be written once: `"( n -- n*n )  " FF_TR_EN("Square…"), FF_TR_RU("Квадрат…")`.
  */
 #define FF_NATIVE(name, fn, ...)    { (name), false, (fn), FF_TR_JOIN(__VA_ARGS__) }
 /** @brief Table row for an immediate native word; the manual as for

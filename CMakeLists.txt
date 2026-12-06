@@ -87,6 +87,15 @@ if(FF_R_TRUSTED)
     add_compile_definitions(FF_R_TRUSTED=1)
 endif()
 
+# Styled `man` entries. When ON, `man` prints its section headings and
+# the names in it bold, placeholders underlined and code cyan, with ANSI
+# escape codes; OFF prints plain text. For hosts whose output is a
+# terminal.
+option(FF_VT_COLORS "Style man entries with ANSI escape codes." OFF)
+if(FF_VT_COLORS)
+    add_compile_definitions(FF_VT_COLORS=1)
+endif()
+
 # What Forth code can reach outside the engine. With FF_WITH_SYSTEM OFF
 # the `system` word is left out; with FF_WITH_FILES OFF the file words
 # (`fopen` … `stderr`) and `load` are (the host's ff_load() stays). A host

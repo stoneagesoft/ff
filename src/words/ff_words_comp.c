@@ -36,7 +36,7 @@ const ff_word_def_t FF_COMP_WORDS[] =
       FF_TR_RU("Закончить определение\n"
                "Завершает компиляцию слова. К этому моменту каждое **if**, **begin**,\n"
                "**do** и **{**, открытое в определении, должно быть закрыто.")),
-    _FF_WI("{", FF_OP_LBRACE, "( a b -- c )",
+    _FF_WI("{", FF_OP_LBRACE, "( a b -- c )" FF_SEE_ALSO("}"),
       FF_TR_EN("Open a stack scope\n"
                "Opens a scope over the data stack. The scope must be followed by a\n"
                "signature `( a b -- c )`, where the names left of `--` bind the\n"
@@ -54,9 +54,7 @@ const ff_word_def_t FF_COMP_WORDS[] =
                "combined with named inputs, and forces `...` on the output side.\n"
                "\n"
                "    : dist { ( x1 y1 x2 y2 -- d )\n"
-               "        x2 x1 f- dup f*  y2 y1 f- dup f*  f+ sqrt } ;\n"
-               "\n"
-               "See also: **}**"),
+               "        x2 x1 f- dup f*  y2 y1 f- dup f*  f+ sqrt } ;"),
       FF_TR_RU("Открыть область стека\n"
                "Открывает область над стеком данных. За ней должна идти сигнатура\n"
                "`( a b -- c )`: имена слева от `--` связываются с верхними ячейками\n"
@@ -74,22 +72,16 @@ const ff_word_def_t FF_COMP_WORDS[] =
                "с именованными входами, и оно требует `...` на стороне выходов.\n"
                "\n"
                "    : dist { ( x1 y1 x2 y2 -- d )\n"
-               "        x2 x1 f- dup f*  y2 y1 f- dup f*  f+ sqrt } ;\n"
-               "\n"
-               "См. также: **}**")),
-    _FF_WI("}", FF_OP_RBRACE, "( -- )",
+               "        x2 x1 f- dup f*  y2 y1 f- dup f*  f+ sqrt } ;")),
+    _FF_WI("}", FF_OP_RBRACE, "( -- )" FF_SEE_ALSO("{"),
       FF_TR_EN("Close a stack scope\n"
                "Closes the scope opened by the matching `{`: checks that the scope\n"
                "left exactly the number of cells its signature declared, drops the\n"
-               "named inputs, and leaves the outputs in their place.\n"
-               "\n"
-               "See also: **{**"),
+               "named inputs, and leaves the outputs in their place."),
       FF_TR_RU("Закрыть область стека\n"
                "Закрывает область, открытую парной `{`: проверяет, что область оставила\n"
                "ровно столько ячеек, сколько объявила её сигнатура, снимает именованные\n"
-               "входы и оставляет на их месте выходы.\n"
-               "\n"
-               "См. также: **{**")),
+               "входы и оставляет на их месте выходы.")),
     _FF_W("immediate", FF_OP_IMMEDIATE, "( -- )",
       FF_TR_EN("Mark immediate\n"
                "The most recently defined word is marked for immediate execution;\n"

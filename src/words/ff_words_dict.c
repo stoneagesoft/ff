@@ -64,6 +64,89 @@ void ff_print_words(ff_t *ff, int filter)
         ff_printf(ff, "\n");
 }
 
+/* ---------------------------------------------------------------------
+ * man: a word's manual, laid out as a Linux man page is — sections
+ * headed NAME, SYNOPSIS, DESCRIPTION and SEE ALSO, their text between
+ * margins, fitted to the width of the host's output.
+ * ------------------------------------------------------------------ */
+
+/** @brief Columns the text of a manual's sections keeps from either edge
+ *         of the output. */
+#define FF_MAN_INDENT   4
+/** @brief Widest gap between the words of a justified line, in spaces. */
+#define FF_MAN_JUSTIFY  3
+/** @brief Columns of the output when the host doesn't say
+ *         (ff_platform::columns). */
+#define FF_MAN_COLUMNS  80
+
+#if FF_VT_COLORS
+#  define FF_MAN_BOLD    "\033[1m"
+#  define FF_MAN_NORMAL  "\033[22m"
+#else
+#  define FF_MAN_BOLD    ""
+#  define FF_MAN_NORMAL  ""
+#endif
+
+/* A line of a section's text being printed: words wrap at the width,
+   after the indent. */
+typedef struct ff_man_line
+{
+    ff_t *ff;
+    int   width;    /* Column the text ends at, the right margin left out. */
+    int   col;      /* Columns printed on the line; 0 before it starts. */
+    int   gap;      /* Spaces owed before the next word. */
+} ff_man_line_t;
+
+/* Prints a word on the line, @p n bytes of @p word between the escape
+   sequences @p on and @p off: after the spaces owed, or at the start of
+   the next line if it would cross the width. A word with no spaces
+   before it is glued to the one before, never wrapped. */
+static void ff_man_word(ff_man_line_t *l, const char *on, const char *word, size_t n,
+                        const char *off)
+{
+    const int cols = ff_md_width(word, n);
+    if (l->col == 0
+        || (l->gap > 0 && l->col > FF_MAN_INDENT && l->col + l->gap + cols > l->width))
+    {
+        ff_printf(l->ff, "%s%*s", l->col ? "\n" : "", FF_MAN_INDENT, "");
+        l->col = FF_MAN_INDENT;
+        l->gap = 0;
+    }
+    ff_printf(l->ff, "%*s%s%.*s%s", l->gap, "", on, (int)n, word, off);
+    l->col += l->gap + cols;
+    l->gap = 0;
+}
+
+/* Prints the words of @p text, split on spaces, as ff_man_word() does;
+   the spaces between them are kept, unless a line ends there. */
+static void ff_man_text(ff_man_line_t *l, const char *text)
+{
+    while (*text)
+    {
+        if (*text == ' ')
+        {
+            ++l->gap;
+            ++text;
+            continue;
+        }
+        const char *word = text;
+        while (*text && *text != ' ')
+            ++text;
+        ff_man_word(l, "", word, (size_t)(text - word), "");
+    }
+}
+
+/* Ends the line; the next section, after a blank line, gets @p heading. */
+static void ff_man_section(ff_man_line_t *l, const char *heading)
+{
+    if (l->col > 0)
+        ff_printf(l->ff, "\n\n");
+    l->col = 0;
+    l->gap = 0;
+    if (heading)
+        ff_printf(l->ff, FF_MAN_BOLD "%s" FF_MAN_NORMAL "\n", heading);
+}
+
 void ff_print_manual(ff_t *ff, const ff_word_t *w)
 {
     if (!w->manual)
@@ -74,14 +157,13 @@ void ff_print_manual(ff_t *ff, const ff_word_t *w)
         return;
     }
 
-    /* The manual in the engine's language: the stack effect every
-       language shares, then that language's title and text. Both it and
-       its rendering go to the heap at their own size — a few KB, which a
-       host running ff on a small stack (a microcontroller task) can't
-       spare there. */
-    size_t man_size = ff_tr_copy(ff_lang(ff), w->manual, NULL, 0) + 1;
-    if (man_size > FF_MAN_SIZE)
-        man_size = FF_MAN_SIZE;
+    /* The manual in the engine's language: the stack effect and the
+       words to see also, which every language shares, then that
+       language's title and text. Both it and its rendering go to the
+       heap at their own size — a few KB, which a host running ff on a
+       small stack (a microcontroller task) can't spare there. */
+    const size_t need = ff_tr_copy(ff_lang(ff), w->manual, NULL, 0) + 1;
+    const size_t man_size = need < FF_MAN_SIZE ? need : FF_MAN_SIZE;
     char *man = malloc(man_size);
     if (!man)
     {
@@ -89,87 +171,121 @@ void ff_print_manual(ff_t *ff, const ff_word_t *w)
         return;
     }
     ff_tr_copy(ff_lang(ff), w->manual, man, man_size);
+    if (man_size < need)
+        ff_utf8_cut(man);
 
-    /* Its first line is the prototype; the rest is the synopsis. */
-    const char *p = man;
-    while (*p && (*p == ' ' || *p == '\t'))
-        ++p;
-    const char *nl = strchr(p, '\n');
-    const char *proto_end = nl ? nl : p + strlen(p);
-
-    char proto[256];
-    size_t plen = (size_t)(proto_end - p);
-    if (plen >= sizeof(proto))
-        plen = sizeof(proto) - 1;
-    memcpy(proto, p, plen);
-    proto[plen] = '\0';
-    if (proto + plen != proto_end)
-        ff_utf8_cut(proto);
-
-    const char *synopsis = nl ? nl + 1 : "";
-
-    /* Render the synopsis through the Markdown renderer. The rest
-       of the entry (name + prototype + flags table) stays in fort
-       since it's tabular by nature. The flag picks ANSI vs plain at
-       compile time; both renderers ship and either is callable
-       directly via ff_md_snprintf / ff_md_vt_snprintf. */
-#if FF_VT_COLORS
-#  define FF_MD_RENDER ff_md_vt_snprintf
-#else
-#  define FF_MD_RENDER ff_md_snprintf
-#endif
-    /* The first pass only measures (the renderer counts what it would
-       write), the second renders into a buffer of that size. */
-    size_t syn_size = (size_t)FF_MD_RENDER(NULL, 0, synopsis, 76) + 1;
-    char *synbuf = malloc(syn_size);
-    if (!synbuf)
+    /* Its first line: the stack effect, the words to see also after the
+       mark FF_SEE_ALSO() puts, then two spaces and the title. The rest
+       is the description. */
+    char *stack = man;
+    while (*stack == ' ' || *stack == '\t')
+        ++stack;
+    char *nl = strchr(stack, '\n');
+    const char *desc = nl ? nl + 1 : "";
+    if (nl)
+        *nl = '\0';
+    char *see = strchr(stack, FF_SEE_SEP);
+    if (see)
+        *see++ = '\0';
+    char *title = strstr(see ? see : stack, "  ");
+    if (title)
     {
-        free(man);
-        ff_fail_oom(ff, syn_size);
-        return;
+        *title = '\0';
+        title += 2;
+        while (*title == ' ')
+            ++title;
     }
-    int synlen = FF_MD_RENDER(synbuf, syn_size, synopsis, 76);
-#undef FF_MD_RENDER
-    /* The Markdown renderer terminates each paragraph with `\n\n` so
-       independent paragraphs separate visually; for a single fort
-       cell that creates spurious blank lines after the last
-       paragraph. Trim them. */
-    while (synlen > 0
-           && (synbuf[synlen - 1] == '\n' || synbuf[synlen - 1] == ' '))
-        synbuf[--synlen] = '\0';
+    for (char *e = stack + strlen(stack); e > stack && e[-1] == ' '; )
+        *--e = '\0';
+    while (*desc == ' ' || *desc == '\t' || *desc == '\n')
+        ++desc;
 
-    ft_table_t *table = ff_table_new(ff);
-    if (!table)
+    /* The text keeps as wide a margin on the right as on the left, and at
+       least a column between them. */
+    int width = ff->platform.columns ? ff->platform.columns(ff->platform.context) : 0;
+    if (width <= 0)
+        width = FF_MAN_COLUMNS;
+    width -= FF_MAN_INDENT;
+    if (width <= FF_MAN_INDENT)
+        width = FF_MAN_INDENT + 1;
+
+    /* The description, fitted to that width, justified. The first pass
+       only measures (the renderer counts what it would write), the
+       second renders into a buffer of that size. */
+    const ff_md_layout_t layout = {
+        .width   = width,
+        .margin  = FF_MAN_INDENT,
+        .justify = FF_MAN_JUSTIFY,
+        .ansi    = FF_VT_COLORS != 0,
+    };
+    char *text = NULL;
+    const int len = *desc ? ff_md_render(NULL, 0, desc, &layout) : 0;
+    if (len != 0)
     {
-        free(synbuf);
-        free(man);
-        return;
+        text = len > 0 ? malloc((size_t)len + 1) : NULL;
+        if (!text || ff_md_render(text, (size_t)len + 1, desc, &layout) < 0)
+        {
+            free(text);
+            free(man);
+            ff_fail_oom(ff, len > 0 ? (size_t)len + 1 : 0);
+            return;
+        }
     }
 
-    /* Header row: Name | Prototype | Immediate. */
-    ft_set_cell_prop(table, 0, FT_ANY_COLUMN, FT_CPROP_ROW_TYPE, FT_ROW_HEADER);
-    ft_set_cell_prop(table, 0, FT_ANY_COLUMN, FT_CPROP_CELL_TEXT_STYLE, FT_TSTYLE_BOLD);
-    ft_set_cell_prop(table, 0, FT_ANY_COLUMN, FT_CPROP_TEXT_ALIGN, FT_ALIGNED_CENTER);
-    ft_u8write_ln(table,
-                  FF_TR(ff, FF_TR_EN("Name"), FF_TR_RU("Имя")),
-                  FF_TR(ff, FF_TR_EN("Prototype"), FF_TR_RU("Прототип")),
-                  FF_TR(ff, FF_TR_EN("Immediate"), FF_TR_RU("Немедленное")));
+    ff_man_line_t l = { .ff = ff, .width = width, .col = 0, .gap = 0 };
 
-    /* Data row: matching values. */
-    ft_set_cell_prop(table, 1, FT_ANY_COLUMN, FT_CPROP_TEXT_ALIGN, FT_ALIGNED_CENTER);
-    ft_u8write_ln(table, w->name, proto,
-                  ff_tick(w->flags & FF_WORD_IMMEDIATE));
+    /* A blank line first, between the command and the page. */
+    ff_printf(ff, "\n");
+    ff_man_section(&l, FF_TR(ff, FF_TR_EN("NAME"), FF_TR_RU("НАЗВАНИЕ")));
+    ff_man_word(&l, "", w->name, strlen(w->name), "");
+    if (title && *title)
+    {
+        ff_man_text(&l, FF_TR(ff, FF_TR_EN(" - "), FF_TR_RU(" — ")));
+        ff_man_text(&l, title);
+    }
 
-    /* Horizontal rule between the data row and the synopsis. */
-    ft_add_separator(table);
+    ff_man_section(&l, FF_TR(ff, FF_TR_EN("SYNOPSIS"), FF_TR_RU("ОБЗОР")));
+    ff_man_word(&l, FF_MAN_BOLD, w->name, strlen(w->name), FF_MAN_NORMAL);
+    if (*stack)
+    {
+        ff_man_text(&l, " ");
+        ff_man_text(&l, stack);
+    }
+    if (w->flags & FF_WORD_IMMEDIATE)
+        ff_man_text(&l, FF_TR(ff, FF_TR_EN("  immediate"), FF_TR_RU("  немедленное")));
 
-    /* Synopsis: single cell spanning all columns, no header. */
-    ft_set_cell_span(table, 2, 0, 3);
-    ft_set_cell_prop(table, 2, 0, FT_CPROP_TEXT_ALIGN, FT_ALIGNED_LEFT);
-    ft_u8write_ln(table, synbuf);
+    if (text)
+    {
+        ff_man_section(&l, FF_TR(ff, FF_TR_EN("DESCRIPTION"), FF_TR_RU("ОПИСАНИЕ")));
+        ff_printf(ff, "%s", text);
+    }
 
-    ff_table_print(ff, table, "");
-    free(synbuf);
+    /* The words to see, separated by commas. */
+    const char *s = see;
+    while (s && *s == ' ')
+        ++s;
+    if (s && *s)
+    {
+        if (text)
+            ff_printf(ff, "\n");
+        ff_man_section(&l, FF_TR(ff, FF_TR_EN("SEE ALSO"), FF_TR_RU("СМОТРИТЕ ТАКЖЕ")));
+        for (bool first = true; *s; first = false)
+        {
+            const char *e = s;
+            while (*e && *e != ' ')
+                ++e;
+            if (!first)
+                ff_man_text(&l, ", ");
+            ff_man_word(&l, "", s, (size_t)(e - s), "");
+            while (*e == ' ')
+                ++e;
+            s = e;
+        }
+    }
+    if (l.col > 0)
+        ff_printf(ff, "\n");
+
+    free(text);
     free(man);
 }
 
@@ -1888,33 +2004,21 @@ const ff_word_t *ff_nth_word(const ff_t *ff, ff_int_t n)
 
 const ff_word_def_t FF_DICT_WORDS[] =
 {
-    _FF_W("words", FF_OP_WORDS, "( -- )",
+    _FF_W("words", FF_OP_WORDS, "( -- )" FF_SEE_ALSO("wordsused wordsunused"),
       FF_TR_EN("List words defined\n"
-               "Defined words are listed, from the most recently defined to the first defined.\n"
-               "\n"
-               "See also: **wordsused**, **wordsunused**"),
+               "Defined words are listed, from the most recently defined to the first defined."),
       FF_TR_RU("Список определённых слов\n"
-               "Печатает определённые слова, от последнего определённого к первому.\n"
-               "\n"
-               "См. также: **wordsused**, **wordsunused**")),
-    _FF_W("wordsused", FF_OP_WORDSUSED, "( -- )",
+               "Печатает определённые слова, от последнего определённого к первому.")),
+    _FF_W("wordsused", FF_OP_WORDSUSED, "( -- )" FF_SEE_ALSO("words wordsunused"),
       FF_TR_EN("List words used\n"
-               "The words used by this program are listed on standard output.\n"
-               "\n"
-               "See also: **words**, **wordsunused**"),
+               "The words used by this program are listed on standard output."),
       FF_TR_RU("Список использованных слов\n"
-               "Печатает в стандартный вывод слова, использованные программой.\n"
-               "\n"
-               "См. также: **words**, **wordsunused**")),
-    _FF_W("wordsunused", FF_OP_WORDSUNUSED, "( -- )",
+               "Печатает в стандартный вывод слова, использованные программой.")),
+    _FF_W("wordsunused", FF_OP_WORDSUNUSED, "( -- )" FF_SEE_ALSO("words wordsused"),
       FF_TR_EN("List words not used\n"
-               "The words not used by this program are listed on standard output.\n"
-               "\n"
-               "See also: **words**, **wordsused**"),
+               "The words not used by this program are listed on standard output."),
       FF_TR_RU("Список неиспользованных слов\n"
-               "Печатает в стандартный вывод слова, не использованные программой.\n"
-               "\n"
-               "См. также: **words**, **wordsused**")),
+               "Печатает в стандартный вывод слова, не использованные программой.")),
     _FF_W("man", FF_OP_MAN, "w ( -- )",
       FF_TR_EN("Print manual\n"
                "Prints prototype and manual for the dictionary word *w*."),

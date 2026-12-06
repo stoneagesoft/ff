@@ -79,6 +79,10 @@ host-supplied native words.
   host's own words can carry translated manuals the same way. A build
   without translations (`FF_WITH_TR=OFF`) is English-only and carries
   none of it.
+- **Manual pages.** `man word` prints the word's manual as a Linux man
+  page — NAME, SYNOPSIS, DESCRIPTION, SEE ALSO — the description
+  written in Markdown and justified to the width of the host's output.
+  A host's own words carry manuals the same way.
 - **Strings are C strings.** No counted-string convention; every
   string-valued word returns or accepts a single `char *` to a NUL-
   terminated sequence. `s!`, `s+`, `strlen`, `strcmp` are one-line
@@ -319,6 +323,7 @@ Configurable options:
 | `FF_BUILD_EXAMPLES`    | OFF     | Build the bundled example programs (currently `ffsh`) as part of the main build |
 | `FF_SAFE_MEM`          | OFF     | Validate every fetch/store/execute pointer (see below) |
 | `FF_WITH_TR`           | ON      | Include the translations (Russian) of messages and `man` entries; OFF is English-only |
+| `FF_VT_COLORS`         | OFF     | Style `man` entries with ANSI escape codes: headings and names bold, placeholders underlined, code cyan |
 | `FF_32BIT`             | OFF     | 32-bit cells and single-precision reals, for 32-bit targets |
 | `FF_PAD_INIT_SIZE`     | 32 KiB  | Slab size of the transient string arena, in bytes; each slab counts against `mem_limit` |
 | `FF_DICT_ARENA_SLAB`   | 64 KiB  | Slab size of the word-storage arena, in bytes; each slab counts against `mem_limit` |

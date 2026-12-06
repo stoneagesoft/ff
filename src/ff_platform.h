@@ -127,6 +127,18 @@ typedef FILE *(*ff_open_file_fn)(void *ctx, const char *path, const char *mode);
  */
 typedef int (*ff_run_command_fn)(void *ctx, const char *cmd);
 
+/**
+ * @brief Tells how many columns wide the output is, for `man` to fit
+ *        its text to.
+ *
+ * Asked each time `man` prints, so text fits a terminal whose width
+ * changes: a resized window, another video mode.
+ *
+ * @param ctx Embedder context (see ff_vprintf_fn).
+ * @return Columns of the output; 0 or less for the default, 80.
+ */
+typedef int (*ff_columns_fn)(void *ctx);
+
 
 /**
  * @struct ff_platform
@@ -154,6 +166,8 @@ typedef struct ff_platform
     const char *lang;          /**< Language of ff's texts — messages, `man` entries: a code or locale
                                     name ("ru", "ru_RU.UTF-8"), read once by ff_new() (ff_set_lang()
                                     changes it later). NULL = English. */
+    ff_columns_fn columns;     /**< Width of the output in columns, which `man` fits its text to; if
+                                    NULL, 80. */
 } ff_platform_t;
 
 #ifdef __cplusplus

@@ -1834,7 +1834,7 @@ compiled is abandoned with it, and a word that was being created is
 removed. Near the limit, new slabs are cut down to what's left, so a
 request that fits still succeeds.
 
-The tables of `.s`, `man`, `dump-word` and `dump` are drawn by libfort,
+The tables of `.s`, `dump-word` and `dump` are drawn by libfort,
 with memory it takes from the host's heap as it goes, outside the
 account: `.s` of a few cells borrows about 17 KB while it prints,
 most of it the buffer the finished table is rendered into. When
@@ -1843,7 +1843,7 @@ libfort can't get memory, the word raises -59 instead of printing
 cell itself (`ft_set_u8strwid_func()`), since libfort's own count
 copies the cell to a buffer it doesn't check. `man` copies the
 manual and renders it on the heap at their own size, not in buffers
-of 4 KB each on the stack.
+of 4 KB each on the stack, and the renderer keeps its state there too.
 
 Sizes are checked before anything is allocated: a negative count to
 `allot`, `array`, `string` or `dump` (and a zero one to `allot`) raises
@@ -1961,6 +1961,66 @@ can't stop — so it unwinds to the outermost evaluation. The host's
 call.
 
 
+## Manual pages
+
+`man <word>` lays the word's manual out as a Linux man page: after a
+blank line, sections headed NAME, SYNOPSIS, DESCRIPTION and SEE ALSO —
+НАЗВАНИЕ, ОБЗОР, ОПИСАНИЕ, СМОТРИТЕ ТАКЖЕ in Russian — their text 4
+columns in from both edges of the host's output. At 64 columns:
+
+~~~
+
+NAME
+    words - List words defined
+
+SYNOPSIS
+    words ( -- )
+
+DESCRIPTION
+    Defined words are listed, from the most recently defined
+    to the first defined.
+
+SEE ALSO
+    wordsused, wordsunused
+~~~
+
+A manual is one text, every language in it (see Translations below).
+Its first line is the stack effect, then two spaces and the title; the
+rest is the description, in Markdown. The words it refers its reader to
+follow the stack effect as a list of names, `FF_SEE_ALSO("wordsused
+wordsunused")`, which puts the byte 0x1F (ASCII US) before them. The
+stack effect and the list are the same in every language, so they come
+before the first translation and are written once:
+
+~~~{.c}
+_FF_W("words", FF_OP_WORDS, "( -- )" FF_SEE_ALSO("wordsused wordsunused"),
+      FF_TR_EN("List words defined\n…"),
+      FF_TR_RU("Список определённых слов\n…")),
+~~~
+
+- **NAME** is the word's name and the manual's title.
+- **SYNOPSIS** is the name, bold, and the stack effect, after a parse
+  marker if the word reads a name (`w`) or a string (`s`); "immediate"
+  after it for an immediate word.
+- **DESCRIPTION** is the description rendered by the Markdown renderer
+  below, each wrapped line of a paragraph justified: the spaces it lacks
+  spread over its gaps evenly, the leftmost gaps taking one more each —
+  unless a gap would grow wider than 3 spaces, which leaves the line
+  ragged. Without hyphenation, long words
+  on a narrow screen would otherwise leave holes in the text. A manual
+  of one line has no DESCRIPTION.
+- **SEE ALSO** is the list, the names separated by commas; none,
+  no section.
+
+The width comes from `ff_platform_t::columns`, asked each time `man`
+prints, so the text fits a terminal whose width changes — a resized
+window, another video mode; with no callback, or a value of 0 or less,
+80 columns. The text keeps as wide a margin on the right as on the
+left: at 80 columns its lines end at column 76. `man` takes no more than it needs: the manual in the
+engine's language and the rendered description are on the heap at their
+own size, and so is the renderer's state; nothing is drawn by libfort.
+
+
 ## Markdown rendering for terminal output
 
 Word-manual entries (`man <word>`) and other diagnostic blocks are
@@ -1969,22 +2029,43 @@ the Doxygen reference, in the PDF reference manual, and in the
 terminal. The terminal renderer lives in [src/ff_md.h](src/ff_md.h)
 and [src/ff_md.c](src/ff_md.c), wrapping the vendored
 [md4c](src/3rdparty/md4c) parser with a SAX-style callback set that
-emits plain UTF-8 (or ANSI-styled UTF-8) into a snprintf-shaped
-buffer.
+lays the text out in lines and emits plain UTF-8 (or ANSI-styled
+UTF-8) into a snprintf-shaped buffer.
 
-### Two entry points, one parser
+### One entry point, one parser
 
 ```c
+typedef struct ff_md_layout
+{
+    int  width;     /* columns of a line, the margin included; 0 = no wrapping */
+    int  margin;    /* columns every line is indented by */
+    int  justify;   /* widest gap of a justified line; 0 = ragged right */
+    bool ansi;      /* ANSI escape codes, else plain UTF-8 */
+} ff_md_layout_t;
+
+int ff_md_render     (char *buf, size_t size, const char *md, const ff_md_layout_t *layout);
 int ff_md_snprintf   (char *buf, size_t size, const char *md, int width);
 int ff_md_vt_snprintf(char *buf, size_t size, const char *md, int width);
 ```
 
-Both share the same md4c callback set; the only difference is whether
-the callbacks emit ANSI escape sequences. The `width` argument
-controls word wrap (`0` disables it). Return value follows the
-standard snprintf contract — number of bytes that *would have been
+`ff_md_snprintf` and `ff_md_vt_snprintf` are `ff_md_render` with no
+margin and a ragged right edge, plain and styled. Return value follows
+the standard snprintf contract — number of bytes that *would have been
 written*, not counting the NUL — so callers can pre-size with
-`buf=NULL, size=0`, allocate `return + 1`, and call again.
+`buf=NULL, size=0`, allocate `return + 1`, and call again; -1 if the
+renderer's state (2 KB, on the heap for hosts with small stacks) can't
+be allocated.
+
+The text is laid out a word at a time. A word — the bytes between two
+whitespaces, escape sequences included — goes on the line after a gap,
+or ends the line first if it doesn't fit; inline code is one word, its
+spaces never broken or stretched. A line is written out when it ends:
+the indent (the margin, then 2 columns for each blockquote, the hanging
+indent of the list items it is in, 4 more in a code block), the style
+open at its start, then the text, the gaps widened if the line is
+justified. Blocks are separated by one blank line, with none after the
+last. `ff_md_width()` counts the columns a text takes, one per UTF-8
+character and none for an escape sequence.
 
 The mapping from Markdown elements to ANSI codes is small and
 deliberate (16-colour palette only, so the same codes work on
@@ -1992,32 +2073,39 @@ Windows console hosts ≥ 2018):
 
 | Element       | Sequence                          |
 |---------------|-----------------------------------|
-| h1            | `\033[1;4m` … `\033[0m` (bold + underline) |
-| h2-h6         | `\033[1m`  … `\033[0m`            |
+| h1            | `\033[1;4m` (bold + underline)    |
+| h2-h6         | `\033[1m` (bold)                  |
 | `**strong**`  | `\033[1m`  … `\033[22m`           |
-| `*emphasis*`  | `\033[3m`  … `\033[23m`           |
+| `*emphasis*`  | `\033[4m`  … `\033[24m` (underline, as man shows placeholders) |
 | `` `code` ``  | `\033[36m` … `\033[39m` (cyan)    |
-| code blocks   | cyan + 4-space indent             |
+| code blocks   | cyan, 4 columns further in, kept as written |
 | `[txt](url)`  | `\033[4m` text `\033[24m` + ` (` + dim URL + `)` |
 | `~~strike~~`  | `\033[9m`  … `\033[29m`           |
-| `* item`      | `* ` prefix + 2-space hanging indent |
-| `1. item`     | `N. ` prefix (counter increments per item) |
+| `* item`      | `* ` marker, the text hanging after it |
+| `1. item`     | `N. ` marker (counter increments per item) |
+
+What the terminal shows follows from the spans and blocks open, so one
+closing inside another that shows the same — a link in emphasis —
+leaves the outer one's look on. A style's escape goes with the word it
+starts or ends at, never with a gap: the gap before an emphasised word
+isn't underlined. A style running across lines is closed with
+`\033[0m` at the end of one and opened again after the indent of the
+next, so indents are never styled.
 
 Tables go through the vendored
 [fort](src/3rdparty/fort) library: when `MD_BLOCK_TABLE` enters,
-`ff_md` allocates an `ft_table_t`; each cell's text accumulates
-into a per-cell scratch buffer (via a redirect inside `emit_raw`),
-gets handed to `ft_u8write` at cell-leave, and the rendered table
-is emitted to the main output at table-leave. The result has
-proper rounded-corner box borders, automatic column-width
-calculation, and a header row in bold for the GFM `|---|---|`
-separator line. ANSI escape codes inside cells are preserved
-through fort.
+`ff_md` allocates an `ft_table_t`; each cell's words accumulate
+into a per-cell scratch buffer, get handed to `ft_u8write` at
+cell-leave, and the rendered table is written out at table-leave,
+each line after the indent. The result has proper rounded-corner box
+borders, automatic column-width calculation, and a header row in bold
+for the GFM `|---|---|` separator line. ANSI escape codes inside cells
+are preserved through fort.
 
 ### `FF_VT_COLORS` build flag
 
-Both functions are always available. The compile-time flag in
-`ff_config_p.h`:
+The renderer styles text or not as each call asks. The compile-time
+flag in `ff_config_p.h` — CMake `-DFF_VT_COLORS=ON` —
 
 ```c
 #if !defined(FF_VT_COLORS)
@@ -2025,19 +2113,18 @@ Both functions are always available. The compile-time flag in
 #endif
 ```
 
-picks which one engine-internal callers (currently `ff_print_manual`)
-reach for. Default is plain text, suitable for log files, captured
-output, and non-ANSI terminals. Set to 1 when building for an
-interactive terminal embedding. Custom hosts that need both at
-runtime can simply call the relevant function directly — both ship in
-the library regardless of the flag.
+says what `man` asks for: with it, the section headings and the name
+in SYNOPSIS are bold too. Default is plain text, suitable
+for log files, captured output, and non-ANSI terminals. Set to 1 when
+building for an interactive terminal embedding.
 
 
 ## Translations
 
 Every text the engine shows people — error messages, warnings, `man`
-entries, the labels of the tables `man`, `.s`, `dump-word` and
-`memstat` print, the prose `see` puts in its comments — is written where
+entries and their section headings, the labels of the tables `.s`,
+`dump-word` and `memstat` print, the prose `see` puts in its comments —
+is written where
 it is used, in each language it has. A literal is marked with its
 language, and `FF_TR` picks, when it runs, the one in the engine's
 language ([src/ff_tr.h](src/ff_tr.h)):
@@ -2068,7 +2155,8 @@ The built-in words' manuals live in the static word tables, which every
 engine shares — and each engine may show a different language, and
 switch. So a table row keeps every language, and `man` picks one when
 it runs. The row macros write the translations next to each other into
-one string: the stack effect, the same in every language, then each
+one string: the stack effect, the same in every language — and the
+words to see also, `FF_SEE_ALSO()` (see Manual pages above) — then each
 language's title and text:
 
 ~~~{.c}
@@ -2087,7 +2175,7 @@ or marked translations.
 
 A stored text is never used as a format: once it is in a variable, no
 build can check its conversions. `man` hands its manual to the Markdown
-renderer and to fort as text.
+renderer as text.
 
 ### The language of an engine
 

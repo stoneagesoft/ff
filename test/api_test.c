@@ -17,6 +17,7 @@
  */
 
 #include <ff_p.h>
+#include <ff_md.h>
 #include <3rdparty/fort/fort.h>
 
 #include <errno.h>
@@ -59,6 +60,25 @@ static int capture_vprintf(void *ctx, const char *fmt, va_list args)
     if (n > 0)
         g_out_len += (size_t)n < room ? (size_t)n : room - 1;
     return n;
+}
+
+/* Drops from the output the escape sequences a build with FF_VT_COLORS
+   styles `man` with, so that every build compares the same text. */
+static void plain_output(void)
+{
+    size_t to = 0;
+    for (size_t from = 0; from < g_out_len; ++from)
+    {
+        if (g_out[from] == '\033')
+        {
+            while (from < g_out_len && g_out[from] != 'm')
+                ++from;
+            continue;
+        }
+        g_out[to++] = g_out[from];
+    }
+    g_out[to] = '\0';
+    g_out_len = to;
 }
 
 static ff_watchdog_action_t budget_watchdog(void *ctx, uint64_t opcodes_run)
@@ -1034,11 +1054,11 @@ static void test_unused(void)
     ff_free(ff);
 }
 
-/* libfort draws the tables of `.s`, `man` and `dump-word` with memory of
-   its own, from the host's heap. Run out of it at each of its
-   allocations in turn, in English and in Russian (whose manuals have
-   dashes, wider than one byte): the word either prints its table or
-   raises -59, and never crashes; the next word runs as usual. */
+/* libfort draws the tables of `.s` and `dump-word` with memory of its
+   own, from the host's heap. Run out of it at each of its allocations in
+   turn, in English and in Russian (whose labels take two bytes a
+   letter): the word either prints its table or raises -59, and never
+   crashes; the next word runs as usual. */
 static int g_fort_left;
 
 static void *fort_malloc_limited(size_t size)
@@ -1051,7 +1071,7 @@ static void *fort_malloc_limited(size_t size)
 
 static void test_table_oom(void)
 {
-    static const char *const SOURCES[] = { "1 2 3 .s", "man dup", "man unused", "dump-word dup" };
+    static const char *const SOURCES[] = { "1 2 3 .s", "dump-word dup" };
     static const char *const LANGS[] = { "en", "ru" };
 
     ff_t *ff = new_engine(1000000);
@@ -2139,10 +2159,12 @@ static void test_translations(void)
     CHECK(ff_register(ff, words) == FF_OK);
     reset_output();
     CHECK(ff_eval(ff, "man square") == FF_OK);
+    plain_output();
     CHECK(strstr(g_out, "Square") && strstr(g_out, "Squares n."));
     ff_set_lang(ff, "ru");
     reset_output();
     CHECK(ff_eval(ff, "man square") == FF_OK);
+    plain_output();
     CHECK(strstr(g_out, "Квадрат") && strstr(g_out, "Возводит n в квадрат."));
     CHECK(!strstr(g_out, "Square"));
 
@@ -2186,6 +2208,170 @@ static void test_translations(void)
 #endif
 }
 
+/* The columns the host's output has, for `man`. */
+static int g_columns;
+
+static int test_columns(void *ctx)
+{
+    (void)ctx;
+    return g_columns;
+}
+
+/* The widest line of @p text, in characters: UTF-8 counted by letters. */
+static int widest_line(const char *text)
+{
+    int widest = 0;
+    int col = 0;
+    for (const char *p = text; *p; ++p)
+    {
+        if (*p == '\n')
+            col = 0;
+        else if (((unsigned char)*p & 0xc0) != 0x80 && ++col > widest)
+            widest = col;
+    }
+    return widest;
+}
+
+/* `man` lays a manual out as a Linux man page: a blank line, then the
+   sections NAME, SYNOPSIS, DESCRIPTION and SEE ALSO, their text 4 columns
+   in from both edges of the output, as wide as the host says it is, each
+   wrapped line of a paragraph justified, no gap wider than 3 spaces. */
+static void test_man(void)
+{
+    ff_platform_t p = { .vprintf = capture_vprintf, .columns = test_columns };
+    ff_t *ff = ff_new(&p);
+    static const ff_native_word_t words[] =
+    {
+        FF_NATIVE("spread", nat_noop,
+                  "( a b -- c )" FF_SEE_ALSO("dup over") "  "
+                  FF_TR_EN("Spread the words\n"
+                           "The words of a paragraph are spread over the line, the gaps "
+                           "between them widened by a space or two.\n"
+                           "\n"
+                           "Its last line keeps its gaps."),
+                  FF_TR_RU("Растянуть слова\n"
+                           "Слова абзаца растянуты по строке: промежутки между ними "
+                           "шире на пробел-другой.\n"
+                           "\n"
+                           "Последняя строка абзаца остаётся как есть.")),
+        FF_NATIVE_I("now", nat_noop, "( -- )  Run at once"),
+        FF_NATIVE_END
+    };
+    CHECK(ff_register(ff, words) == FF_OK);
+
+    g_columns = 40;
+    reset_output();
+    CHECK(ff_eval(ff, "man spread") == FF_OK);
+#if FF_VT_COLORS
+    CHECK(strstr(g_out, "\033[1mNAME\033[22m\n") && strstr(g_out, "\033[1mspread\033[22m ( a b"));
+    CHECK(strstr(g_out, "SEE ALSO\033[22m\n    dup, over\n"));
+#endif
+    plain_output();
+    CHECK(strcmp(g_out,
+                 "\n"
+                 "NAME\n"
+                 "    spread - Spread the words\n"
+                 "\n"
+                 "SYNOPSIS\n"
+                 "    spread ( a b -- c )\n"
+                 "\n"
+                 "DESCRIPTION\n"
+                 "    The  words  of  a  paragraph are\n"
+                 "    spread  over  the line, the gaps\n"
+                 "    between  them widened by a space\n"
+                 "    or two.\n"
+                 "\n"
+                 "    Its last line keeps its gaps.\n"
+                 "\n"
+                 "SEE ALSO\n"
+                 "    dup, over\n") == 0);
+
+    /* An immediate word says so; a manual of one line has no
+       description. */
+    reset_output();
+    CHECK(ff_eval(ff, "man now") == FF_OK);
+    plain_output();
+    CHECK(strcmp(g_out,
+                 "\n"
+                 "NAME\n"
+                 "    now - Run at once\n"
+                 "\n"
+                 "SYNOPSIS\n"
+                 "    now ( -- )  immediate\n") == 0);
+
+    /* The built-in words list theirs under SEE ALSO. */
+    reset_output();
+    CHECK(ff_eval(ff, "man words") == FF_OK);
+    plain_output();
+    const char *see = "SEE ALSO\n    wordsused, wordsunused\n";
+    CHECK(g_out_len > strlen(see) && strcmp(g_out + g_out_len - strlen(see), see) == 0);
+
+#if FF_WITH_TR
+    ff_set_lang(ff, "ru");
+    reset_output();
+    CHECK(ff_eval(ff, "man spread") == FF_OK);
+    plain_output();
+    const char *head = "\nНАЗВАНИЕ\n    spread — Растянуть слова\n\nОБЗОР\n";
+    CHECK(strncmp(g_out, head, strlen(head)) == 0);
+    CHECK(strstr(g_out, "\n\nОПИСАНИЕ\n    Слова абзаца растянуты по\n"
+                        "    строке:  промежутки  между  ними\n"));
+    CHECK(strstr(g_out, "\n\nСМОТРИТЕ ТАКЖЕ\n    dup, over\n"));
+    CHECK(widest_line(g_out) == 36);
+    reset_output();
+    CHECK(ff_eval(ff, "man now") == FF_OK);
+    plain_output();
+    CHECK(strstr(g_out, "    now ( -- )  немедленное\n"));
+#endif
+
+    /* With no width from the host, 80 columns: the text ends at 76. */
+    g_columns = 0;
+    reset_output();
+    CHECK(ff_eval(ff, "man {") == FF_OK);
+    plain_output();
+    CHECK(widest_line(g_out) == 76);
+    ff_free(ff);
+}
+
+/* The renderer `man` uses: lines indented by the margin, a wrapped line
+   justified unless a gap would grow past the limit, a style running
+   across lines closed at the end of one and opened again after the
+   indent of the next, list items hanging after their markers. */
+static void test_md_layout(void)
+{
+    const ff_md_layout_t layout = { .width = 20, .margin = 2, .justify = 3, .ansi = true };
+    const char *md = "aaaa bbb ccc dddd eeee\n"
+                     "\n"
+                     "a b cccccccccccccccc\n"
+                     "\n"
+                     "*aa bb cc dd ee ff gg*\n"
+                     "\n"
+                     "- aaaa bbbb cccc dddd";
+    const char *expected = "  aaaa  bbb ccc dddd\n"
+                           "  eeee\n"
+                           "\n"
+                           "  a b\n"
+                           "  cccccccccccccccc\n"
+                           "\n"
+                           "  \033[4maa  bb  cc dd ee\033[0m\n"
+                           "  \033[4mff gg\033[24m\n"
+                           "\n"
+                           "  * aaaa  bbbb  cccc\n"
+                           "    dddd\n";
+    char buf[256];
+    const int n = ff_md_render(NULL, 0, md, &layout);
+    CHECK(n == (int)strlen(expected));
+    CHECK(ff_md_render(buf, sizeof(buf), md, &layout) == n);
+    CHECK(strcmp(buf, expected) == 0);
+
+    /* Cut to the buffer as snprintf() is. */
+    CHECK(ff_md_render(buf, 9, md, &layout) == n);
+    CHECK(strcmp(buf, "  aaaa  ") == 0);
+
+    /* Plain, unwrapped, as the old entry points render. */
+    CHECK(ff_md_snprintf(buf, sizeof(buf), "Some *text*\nhere.", 0) == 16);
+    CHECK(strcmp(buf, "Some text here.\n") == 0);
+}
+
 int main(void)
 {
     test_state_after_errors();
@@ -2227,6 +2413,8 @@ int main(void)
     test_sandbox();
 #endif
     test_translations();
+    test_man();
+    test_md_layout();
 
     if (g_failures)
         fprintf(stderr, "%d check(s) failed.\n", g_failures);

@@ -156,6 +156,29 @@ the project follows [Semantic Versioning](https://semver.org/).
   the value in its one cell — but the host's: `forget` leaves it and
   `ff_save()` doesn't write it, so a saved program that uses it loads
   where the host registers it again (`test_host_constants`).
+- **`man` lays a manual out as a Linux man page:** after a blank line,
+  the sections NAME, SYNOPSIS, DESCRIPTION and SEE ALSO (НАЗВАНИЕ,
+  ОБЗОР, ОПИСАНИЕ, СМОТРИТЕ ТАКЖЕ in Russian), their text 4 columns in
+  from both edges of the host's output, whose width the new callback
+  `ff_platform_t::columns` gives — 80 columns without it. Each wrapped
+  line of a paragraph is justified, unless a gap would grow wider than 3
+  spaces; SYNOPSIS says when a word is immediate. A manual lists the
+  words it refers its reader to with `FF_SEE_ALSO("a b")` after its
+  stack effect; the built-in words' "See also" paragraphs became such
+  lists. `man` no longer draws a libfort table (`test_man`).
+- **`ff_md_render()` lays Markdown out** as an `ff_md_layout_t` says:
+  the width, a margin every line is indented by, justification with the
+  widest gap allowed, ANSI styles or plain text. A list item hangs after
+  its marker; a style running across lines is closed at the end of one
+  and opened again after the indent of the next; blocks are separated
+  by a blank line, with none after the last. `ff_md_snprintf()` and
+  `ff_md_vt_snprintf()` are its ragged forms with no margin, and
+  `*emphasis*` is underlined, as man pages show placeholders, instead of
+  italic. The renderer's state, 2 KB, is on the heap; `ff_md_width()`
+  counts the columns a text takes (`test_md_layout`).
+- CMake option `FF_VT_COLORS` (OFF) styles `man` entries with ANSI
+  escape codes: headings and names bold, placeholders underlined, code
+  cyan.
 - **`ff_save()` saves the dictionary as source,** the counterpart of
   `ff_load()`: every word Forth code defined, oldest first, as source
   that makes it again as it is — colon definitions as `see` prints them,

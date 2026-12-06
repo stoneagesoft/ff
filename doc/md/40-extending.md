@@ -114,7 +114,8 @@ const ff_word_def_t MY_WORDS[] =
   Real opcode assignments are reserved for the engine's built-ins;
   embedders cannot add an opcoded word.
 - The help text (optional, may be `NULL`) is shown by the `man` word;
-  the first line before the `\n` is the signature, the rest is prose.
+  its first line is the stack effect, then two spaces and the title,
+  the rest is the description, in Markdown.
 - The array is terminated with `FF_WEND`.
 
 **Step 4 — wire the table into the dictionary after `ff_new`:**
@@ -319,6 +320,22 @@ ff_native_word_t words[] = {
 
 `man square` shows the engine's language, or English when the word has
 none in it. A plain manual, or NULL, works as before.
+
+The stack effect is the same in every language, so it can come before
+the translations, written once — and with it the words the manual
+refers its reader to, which `man` lists under SEE ALSO:
+
+~~~{.c}
+FF_NATIVE("square", square,
+          "( n -- n^2 )" FF_SEE_ALSO("cube sqrt") "  "
+          FF_TR_EN("Square\nSquares *n*."),
+          FF_TR_RU("Квадрат\nВозводит *n* в квадрат.")),
+~~~
+
+`man` lays the manual out as a Linux man page — NAME, SYNOPSIS,
+DESCRIPTION, SEE ALSO — its text 4 columns in from both edges of your
+output: give its width with the callback `ff_platform_t::columns`,
+asked each time `man` prints, or it is 80 columns.
 
 A message picks its text when it is raised, with `FF_TR`:
 
