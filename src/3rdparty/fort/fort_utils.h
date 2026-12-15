@@ -35,8 +35,11 @@ extern char g_col_separator;
 #define F_REALLOC fort_realloc
 #define F_STRDUP fort_strdup
 #define F_WCSDUP fort_wcsdup
-/* @todo: replace with custom impl !!!*/
-#define F_UTF8DUP utf8dup
+// FF->
+// utf8dup() takes its memory from malloc(), past ft_set_memory_funcs(),
+// though libfort frees the copy with F_FREE.
+#define F_UTF8DUP fort_u8strdup
+// <-FF
 
 #define F_CREATE(type) ((type *)F_CALLOC(sizeof(type), 1))
 
@@ -172,6 +175,13 @@ void set_memory_funcs(void *(*f_malloc)(size_t size), void (*f_free)(void *ptr))
 
 FT_INTERNAL
 char *fort_strdup(const char *str);
+
+// FF->
+#if defined(FT_HAVE_UTF8)
+FT_INTERNAL
+void *fort_u8strdup(const void *str);
+#endif
+// <-FF
 
 
 

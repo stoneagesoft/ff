@@ -120,6 +120,18 @@ char *fort_strdup(const char *str)
     return str_copy;
 }
 
+// FF->
+#if defined(FT_HAVE_UTF8)
+// A UTF-8 string ends with a null byte like any C string, so its copy is
+// fort_strdup()'s, from F_MALLOC.
+FT_INTERNAL
+void *fort_u8strdup(const void *str)
+{
+    return fort_strdup((const char *)str);
+}
+#endif
+// <-FF
+
 #if defined(FT_HAVE_WCHAR)
 FT_INTERNAL
 wchar_t *fort_wcsdup(const wchar_t *str)

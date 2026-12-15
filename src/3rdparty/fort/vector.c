@@ -16,10 +16,20 @@ static int vector_reallocate_(f_vector_t *vector, size_t new_capacity)
     assert(new_capacity > vector->m_capacity);
 
     size_t new_size = new_capacity * vector->m_item_size;
-    vector->m_data = F_REALLOC(vector->m_data, new_size);
-    if (vector->m_data == NULL)
+    // FF->
+    // Not F_REALLOC: under ft_set_memory_funcs() it copies new_size bytes
+    // out of the old block, past its end, and a failed realloc left the
+    // vector with a null data pointer that the table code then read.
+    // Allocate, copy the old block, free it; on failure the vector stays
+    // as it was.
+    void *new_data = F_MALLOC(new_size);
+    if (new_data == NULL)
         return -1;
+    memcpy(new_data, vector->m_data, vector->m_capacity * vector->m_item_size);
+    F_FREE(vector->m_data);
+    vector->m_data = new_data;
     return 0;
+    // <-FF
 }
 
 

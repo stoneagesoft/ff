@@ -1058,20 +1058,35 @@ static void test_unused(void)
    own, from the host's heap. Run out of it at each of its allocations in
    turn, in English and in Russian (whose labels take two bytes a
    letter): the word either prints its table or raises -59, and never
-   crashes; the next word runs as usual. */
+   crashes; the next word runs as usual. All of libfort's memory goes
+   through the functions given to ft_set_memory_funcs() and comes back,
+   also after a failure. A stack of 12 makes a table of 13 rows, more
+   than the 10 its row list starts with, so the list grows. */
 static int g_fort_left;
+static int g_fort_live;
 
 static void *fort_malloc_limited(size_t size)
 {
     if (g_fort_left <= 0)
         return NULL;
     --g_fort_left;
-    return malloc(size);
+    void *ptr = malloc(size);
+    if (ptr)
+        ++g_fort_live;
+    return ptr;
+}
+
+static void fort_free_counted(void *ptr)
+{
+    if (ptr)
+        --g_fort_live;
+    free(ptr);
 }
 
 static void test_table_oom(void)
 {
-    static const char *const SOURCES[] = { "1 2 3 .s", "dump-word dup" };
+    static const char *const SOURCES[] = { "1 2 3 .s", "dump-word dup",
+                                           "1 2 3 4 5 6 7 8 9 10 11 12 .s" };
     static const char *const LANGS[] = { "en", "ru" };
 
     ff_t *ff = new_engine(1000000);
@@ -1086,9 +1101,10 @@ static void test_table_oom(void)
         {
             reset_output();
             g_fort_left = n;
-            ft_set_memory_funcs(fort_malloc_limited, free);
+            ft_set_memory_funcs(fort_malloc_limited, fort_free_counted);
             ff_error_t ec = ff_eval(ff, SOURCES[i]);
             ft_set_memory_funcs(NULL, NULL);
+            CHECK(g_fort_live == 0);
 
             CHECK(ec == FF_OK || ec == FF_ERR_OOM);
             if (n == 0)

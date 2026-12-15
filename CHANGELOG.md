@@ -231,6 +231,17 @@ the project follows [Semantic Versioning](https://semver.org/).
   writing through NULL; ff counts a cell's width itself, since
   libfort's count copies the cell to a buffer it doesn't check
   (`test_table_oom`, which fails libfort's allocations one by one).
+- **Long tables out of memory:** a table that outgrows the 10 rows
+  libfort's row list starts with left the list with a null pointer when
+  libfort could not get memory for more, and drawing the table then read
+  it: a crash instead of -59. Two fixes in the vendored libfort, marked
+  `// FF->` … `// <-FF`: a list grows by allocating, copying and
+  freeing, not by libfort's stand-in for `realloc`, which under
+  `ft_set_memory_funcs()` copied the new size out of the old block, past
+  its end; and UTF-8 copies of cells come from the functions given to
+  `ft_set_memory_funcs()` too, not from `malloc()`. `test_table_oom` now
+  also draws a table of 13 rows and checks that libfort gives back all
+  the memory it took.
 - **`man` on a small stack:** it took 12 KB of the host's stack — the
   manual and its rendering in buffers of 4 KB each. Both go to the
   heap at their own size now, and `man` needs about 4 KB of stack.

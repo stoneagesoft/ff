@@ -427,7 +427,8 @@ src/words/              Built-in word category files.
                           ff_words_<cat>_p.h      — opcode case bodies
                                                     (#include'd inside the dispatch switch)
 src/3rdparty/           Vendored: fort (table rendering), md4c (markdown),
-                        utf8 (UTF-8 helpers).
+                        utf8 (UTF-8 helpers). ff's fixes in them are
+                        marked // FF-> ... // <-FF.
 examples/ffsh/          Reference Forth shell. Standalone CMake project.
 fuzz/                   libFuzzer harness (-DFF_BUILD_FUZZ=ON; see ff_eval_fuzz.c).
 test/cases/             Regression-test source pairs (.ff + expected .out).

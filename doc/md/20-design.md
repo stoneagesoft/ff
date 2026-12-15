@@ -1841,9 +1841,17 @@ most of it the buffer the finished table is rendered into. When
 libfort can't get memory, the word raises -59 instead of printing
 (`ff_table_new()`, `ff_table_print()`); and ff counts the width of a
 cell itself (`ft_set_u8strwid_func()`), since libfort's own count
-copies the cell to a buffer it doesn't check. `man` copies the
-manual and renders it on the heap at their own size, not in buffers
-of 4 KB each on the stack, and the renderer keeps its state there too.
+copies the cell to a buffer it doesn't check. A host can give
+libfort memory of its own with `ft_set_memory_funcs()` — an embedded
+one, say, to draw the tables in external RAM. For that the vendored
+libfort carries two fixes of ff's, marked `// FF->` … `// <-FF`: a
+list of rows or cells grows by allocating, copying and freeing, not
+by libfort's stand-in for `realloc`, which copied the new size out
+of the old block, past its end, and when memory ran out left the
+list with a null pointer; and UTF-8 copies of cells come from the
+given functions, not from `malloc()`. `man` copies the manual and
+renders it on the heap at their own size, not in buffers of 4 KB
+each on the stack, and the renderer keeps its state there too.
 
 Sizes are checked before anything is allocated: a negative count to
 `allot`, `array`, `string` or `dump` (and a zero one to `allot`) raises
