@@ -517,6 +517,23 @@ bool ff_pop_real(ff_t *ff, double *out)
     return true;
 }
 
+/** @copydoc ff_push_bool */
+bool ff_push_bool(ff_t *ff, bool v)
+{
+    return ff_push_int(ff, v ? FF_TRUE : FF_FALSE);
+}
+
+/** @copydoc ff_pop_bool */
+bool ff_pop_bool(ff_t *ff, bool *out)
+{
+    int64_t v = 0;
+    if (!ff_pop_int(ff, &v))
+        return false;
+    if (out)
+        *out = v != 0;
+    return true;
+}
+
 /**
  * Copy @p len bytes of @p s into the transient string arena as a
  * NUL-terminated C string and return a stable pointer to it.

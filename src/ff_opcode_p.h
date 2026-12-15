@@ -107,6 +107,8 @@
     X(OR,               NONE) \
     X(XOR,              NONE) \
     X(NOT,              NONE) \
+    X(TRUE,             NONE) \
+    X(FALSE,            NONE) \
     X(SHIFT,            NONE) \
     X(EQ,               NONE) \
     X(NEQ,              NONE) \

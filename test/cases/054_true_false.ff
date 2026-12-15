@@ -1,0 +1,18 @@
+\ ff-test: lines
+\ `true` and `false` leave the flags of Forth 2012's TRUE and FALSE: a
+\ cell with all bits set, and 0. Their names are found in any case, and
+\ `see` prints them by name.
+true . cr
+false . cr
+TRUE . cr
+False . cr
+true 0= . cr
+false 0= . cr
+true not . cr
+false not . cr
+: pick  if 1 else 2 then ;
+true pick . cr
+false pick . cr
+: flags  true false ;
+flags . cr . cr
+see flags

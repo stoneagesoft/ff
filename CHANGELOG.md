@@ -211,6 +211,11 @@ the project follows [Semantic Versioning](https://semver.org/).
   ff_eval() raises -5 (return stack overflow), which `evaluate` leaves
   as its status, instead of recursing until the host's stack
   overflows (test case `049_eval_depth`).
+- `true` and `false`, Forth 2012's TRUE and FALSE (6.2.2298, 6.2.1485):
+  the true flag, a cell with all bits set, and 0; `see` prints them by
+  name. For hosts, `ff_push_bool()` pushes one of them and
+  `ff_pop_bool()` takes any nonzero cell as true (`test_flags`, test
+  case `054_true_false`).
 
 ### Fixed
 

@@ -142,6 +142,20 @@ const ff_word_def_t FF_MATH_WORDS[] =
                "Инвертирует биты значения на вершине стека.\n"
                "Для логических значений *-1* (истина) и *0* (ложь)\n"
                "это логическое отрицание.")),
+    _FF_W("true", FF_OP_TRUE, "( -- true )" FF_SEE_ALSO("false not 0="),
+      FF_TR_EN("True flag\n"
+               "Puts the true flag on the stack: *-1*, a cell with all bits set, as the "
+               "comparisons leave it. Words that test a flag, such as `if`, take any nonzero "
+               "cell as true. Forth 2012: 6.2.2298 TRUE."),
+      FF_TR_RU("Флаг «истина»\n"
+               "Кладёт на стек флаг «истина»: *-1* — ячейку, все биты которой единицы, как "
+               "его оставляют сравнения. Слова, которые проверяют флаг, — например, `if` — "
+               "считают истиной любую ненулевую ячейку. Forth 2012: 6.2.2298 TRUE.")),
+    _FF_W("false", FF_OP_FALSE, "( -- false )" FF_SEE_ALSO("true not 0="),
+      FF_TR_EN("False flag\n"
+               "Puts the false flag on the stack: *0*. Forth 2012: 6.2.1485 FALSE."),
+      FF_TR_RU("Флаг «ложь»\n"
+               "Кладёт на стек флаг «ложь»: *0*. Forth 2012: 6.2.1485 FALSE.")),
     _FF_W("shift", FF_OP_SHIFT, "( n1 n2 -- n3 )",
       FF_TR_EN("Shift n1 by n2 bits\n"
                "The value *n1* is logically shifted the number of bits\n"

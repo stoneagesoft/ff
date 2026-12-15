@@ -718,6 +718,39 @@ static bool pop_ints(ff_t *ff, int64_t *out, int n)
     return true;
 }
 
+/* `true` and `false` leave the flags of Forth 2012's TRUE and FALSE — a
+   cell with all bits set, and 0 — whatever the case of their names, and
+   `see` prints them by name. The host passes flags as bool: ff_push_bool()
+   pushes the same two cells, and ff_pop_bool() takes any nonzero cell as
+   true. */
+static void test_flags(void)
+{
+    ff_t *ff = new_engine(100000);
+
+    int64_t v[4] = { 0 };
+    CHECK(ff_eval(ff, "true false TRUE False") == FF_OK);
+    CHECK(pop_ints(ff, v, 4));
+    CHECK(v[0] == -1 && v[1] == 0 && v[2] == -1 && v[3] == 0);
+
+    reset_output();
+    CHECK(ff_eval(ff, ": flags  true false ;  see flags") == FF_OK);
+    CHECK(strstr(g_out, "true false") != NULL);
+
+    CHECK(ff_push_bool(ff, true) && ff_push_bool(ff, false));
+    CHECK(pop_ints(ff, v, 2));
+    CHECK(v[0] == -1 && v[1] == 0);
+
+    bool b = false;
+    CHECK(ff_eval(ff, "-1 0 5") == FF_OK);
+    CHECK(ff_pop_bool(ff, &b) && b);
+    CHECK(ff_pop_bool(ff, &b) && !b);
+    CHECK(ff_pop_bool(ff, &b) && b);
+    CHECK(!ff_pop_bool(ff, &b));
+    CHECK(ff_errno(ff) == FF_OK);
+
+    ff_free(ff);
+}
+
 /* A word ff_register_constant() made: the host's, as a word `constant`
    makes it otherwise — interpreted, compiled, executed, shown by `see` and
    `man` — which `forget` leaves and ff_save() doesn't write, so a text
@@ -2401,6 +2434,7 @@ int main(void)
     test_native_errors();
     test_native_reentry();
     test_native_stack();
+    test_flags();
     test_host_calls();
     test_dict_indexes();
     test_return_stack_untracked();

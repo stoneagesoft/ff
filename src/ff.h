@@ -598,8 +598,8 @@ size_t ff_unused(const ff_t *ff);
  * For hosts that drive Forth words from C — push arguments, run a word
  * via ff_eval()/ff_exec(), pop results — and for native words, which
  * take their arguments and leave their results the same way. Values are
- * exchanged as int64_t / double; on a 32-bit-cell build (FF_32BIT)
- * integer values are narrowed to the cell width.
+ * exchanged as int64_t / double, and flags as bool; on a 32-bit-cell
+ * build (FF_32BIT) integer values are narrowed to the cell width.
  *
  * Inside a native word, a push onto a full stack, or a pop from an empty
  * one — or from below the barrier of the `{ }` scope the word runs in —
@@ -620,6 +620,13 @@ bool ff_pop_int(ff_t *ff, int64_t *out);
 bool ff_push_real(ff_t *ff, double v);
 /** Pop a real into @p out. @return false if the stack is empty. */
 bool ff_pop_real(ff_t *ff, double *out);
+/** Push a flag: true as the true flag, -1 — all bits set, as `true` and
+ *  the comparisons leave it — false as 0.
+ *  @return false if the stack is full (nothing pushed). */
+bool ff_push_bool(ff_t *ff, bool v);
+/** Pop a flag into @p out: 0 is false, any other cell true, as `if` takes
+ *  it. @return false if the stack is empty. */
+bool ff_pop_bool(ff_t *ff, bool *out);
 
 /**
  * Push a copy of @p len bytes of @p s as a NUL-terminated string, the way

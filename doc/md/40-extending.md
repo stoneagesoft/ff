@@ -29,8 +29,9 @@ library is required.
 > ff_register(ff, words);
 > ~~~
 >
-> Use `ff_depth`, `ff_push_int` / `ff_pop_int`, and
-> `ff_push_real` / `ff_pop_real` to move values across the boundary.
+> Use `ff_depth`, `ff_push_int` / `ff_pop_int`, `ff_push_real` /
+> `ff_pop_real`, and `ff_push_bool` / `ff_pop_bool` for flags, to move
+> values across the boundary.
 > Inside a native word, a pop from an empty stack (or from below the
 > barrier of the `{ }` scope the word runs in) and a push onto a full one
 > are the word's stack error, as for any word: the call returns false and

@@ -197,7 +197,10 @@ enum { FF_TRUE = -1, FF_FALSE = 0 };
 ~~~
 
 All-ones (`-1`) allows flag results to double as bitmasks in bitwise
-operations.
+operations. The words `true` and `false` leave the two flags, as
+Forth 2012's TRUE and FALSE do, and a host passes flags as `bool`:
+ff_push_bool() pushes one of them, and ff_pop_bool() takes any nonzero
+cell as true, as `if` does.
 
 
 ## Engine struct

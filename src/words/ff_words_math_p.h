@@ -110,6 +110,18 @@ case FF_OP_NOT:
     tos = ~tos;
     _FF_NEXT();
 
+/** ( -- true )  `true` — push FF_TRUE, the true flag: all bits set. */
+case FF_OP_TRUE:
+    _FF_SO(1);
+    _FF_PUSH(FF_TRUE);
+    _FF_NEXT();
+
+/** ( -- false )  `false` — push FF_FALSE, the false flag: 0. */
+case FF_OP_FALSE:
+    _FF_SO(1);
+    _FF_PUSH(FF_FALSE);
+    _FF_NEXT();
+
 /** ( n1 n2 -- flag )  `=` — flag is FF_TRUE iff n1 == n2. */
 case FF_OP_EQ:
     _FF_SL(2);
